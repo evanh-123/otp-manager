@@ -10,6 +10,8 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// How often waiting looks whether it should end.
+const WAKE: Duration = Duration::from_millis(400);
 /// More than this is not read of a message. Codes stand near the start, and large
 /// attachments come last.
 const MESSAGE: usize = 256 * 1024;
@@ -34,6 +36,8 @@ pub struct Opened {
     /// Changes if the server ever numbers its messages again.
     pub validity: u32,
     pub messages: u32,
+    /// The number that the next message will get, if the server says.
+    pub next: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -89,13 +93,14 @@ impl Session {
         self.finish().map(|_| ())
     }
 
-    /// Opens the inbox for reading only.
+    /// Opens the inbox for reading only. Again gives its state as of now.
     pub fn open(&mut self) -> Result<Opened, Problem> {
         self.send_tagged("EXAMINE INBOX\r\n")?;
-        let mut opened = Opened { validity: 0, messages: 0 };
+        let mut opened = Opened { validity: 0, messages: 0, next: None };
         for response in self.finish()? {
             opened.messages = exists(&response.text).unwrap_or(opened.messages);
             opened.validity = number_after(&response.text, "UIDVALIDITY ").unwrap_or(opened.validity);
+            opened.next = number_after(&response.text, "UIDNEXT ").or(opened.next);
         }
         Ok(opened)
     }
@@ -128,8 +133,8 @@ impl Session {
         Ok(responses.into_iter().filter(|r| r.text.contains("FETCH")).find_map(|r| r.data.into_iter().next()))
     }
 
-    /// Waits until something arrives, for at most `time`.
-    pub fn idle(&mut self, time: Duration) -> Result<Idle, Problem> {
+    /// Waits until something arrives, for at most `time`, or until `wake` says so.
+    pub fn idle(&mut self, time: Duration, mut wake: impl FnMut() -> bool) -> Result<Idle, Problem> {
         let tag = self.send_tagged("IDLE\r\n")?;
         let mut new = false;
         loop {
@@ -142,25 +147,17 @@ impl Session {
             new |= exists(&text).is_some();
         }
         let end = Instant::now() + time;
-        while !new {
+        while !new && !wake() {
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
             }
-            match self.response_within(left)? {
-                Some(response) => new = exists(&response.text).is_some(),
-                None => break,
+            if let Some(response) = self.response_within(left.min(WAKE))? {
+                new = exists(&response.text).is_some();
             }
         }
         self.send(b"DONE\r\n")?;
         new |= self.finish()?.iter().any(|response| exists(&response.text).is_some());
-        Ok(if new { Idle::NewMail } else { Idle::Quiet })
-    }
-
-    /// For servers without IDLE: asks whether something arrived.
-    pub fn poll(&mut self) -> Result<Idle, Problem> {
-        self.send_tagged("NOOP\r\n")?;
-        let new = self.finish()?.iter().any(|response| exists(&response.text).is_some());
         Ok(if new { Idle::NewMail } else { Idle::Quiet })
     }
 

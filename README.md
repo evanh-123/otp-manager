@@ -57,7 +57,9 @@ Yahoo and iCloud need an app password. IMAP itself is always on in Gmail. Outloo
 Hotmail do not work, because Microsoft only accepts its own OAuth sign-in.
 
 While the app is unlocked, including in the tray, it waits for new email and looks for
-a one time code in it. Codes show for 15 minutes. Only the inbox is read, so codes in
+a one time code in it. It checks every 5 seconds, and the refresh button, F5 or Ctrl+R
+checks right away. Codes show for 15 minutes, or until
+30 seconds after you copy one. The X removes one right away. Only the inbox is read, so codes in
 spam or moved by a filter are missed. Nothing in the mailbox is changed, and email
 stays marked as unread. Finding a code is a judgement by the words around it, so it
 can miss one or pick a wrong number.

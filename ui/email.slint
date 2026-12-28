@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Button, ButtonKind, Choice, Field } from "widgets.slint";
+import { Button, ButtonKind, Choice, Field, IconButton } from "widgets.slint";
 
 export struct MailboxRow {
     id: int,
@@ -23,6 +23,7 @@ export enum Provider { gmail, yahoo, icloud, other }
 export component MailCodeRow {
     in property <MailRow> entry;
     callback copy;
+    callback dismiss;
     height: 84px;
 
     focus := FocusScope {
@@ -46,7 +47,7 @@ export component MailCodeRow {
             HorizontalLayout {
                 x: 16px;
                 y: 11px;
-                width: parent.width - 32px;
+                width: parent.width - 60px;
                 height: 18px;
                 spacing: 7px;
                 Text {
@@ -81,6 +82,14 @@ export component MailCodeRow {
                 font-size: 13px;
                 font-weight: entry.copied ? 600 : 400;
                 color: entry.copied ? Theme.accent : Theme.muted;
+            }
+            IconButton {
+                x: parent.width - self.width - 7px;
+                y: 5px;
+                size: 30px;
+                icon: @image-url("icons/close.svg");
+                label: "Remove code from " + entry.service;
+                clicked => { root.dismiss(); }
             }
         }
     }
@@ -132,7 +141,7 @@ export component MailboxList {
             alignment: start;
             spacing: 12px;
             Text {
-                text: "New codes show above your other codes, and in the tray menu, for 15 minutes.";
+                text: "New codes show above your other codes, and in the tray menu, for 15 minutes. A code you copy goes away after 30 seconds.";
                 color: Theme.muted;
                 wrap: word-wrap;
             }

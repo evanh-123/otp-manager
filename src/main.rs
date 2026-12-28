@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod camera;
+mod email;
 mod otp;
 mod sources;
 mod vault;
@@ -34,6 +35,10 @@ struct App {
     window: slint::Weak<AppWindow>,
     tray: slint::Weak<Tray>,
     tray_rows: Rc<VecModel<TrayRow>>,
+    watches: Vec<Watch>,
+    /// Newest first.
+    mail_codes: Vec<MailCode>,
+    mail_rows: Rc<VecModel<MailRow>>,
     path: PathBuf,
     /// `Some` while unlocked.
     vault: Option<Vault>,
@@ -52,6 +57,30 @@ struct App {
     clipboard_timer: Timer,
     _show_timer: Timer,
 }
+
+/// A connected mailbox.
+struct Watch {
+    id: i32,
+    status: Status,
+    _running: email::Running,
+}
+
+enum Status {
+    Connecting,
+    Watching,
+    Waiting(String),
+    Refused,
+}
+
+struct MailCode {
+    /// Below zero, to share `copy` with accounts, which count up from one.
+    id: i32,
+    mailbox: i32,
+    found: email::Code,
+}
+
+/// Only the newest codes from email are shown.
+const MAIL_ROWS: usize = 2;
 
 thread_local! {
     /// Lives on the window's thread, so that the password thread can hand its
@@ -190,6 +219,8 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
             with_app(App::open_window);
         }
     });
+    let mail_rows = Rc::new(VecModel::default());
+    window.set_mail_rows(ModelRc::from(mail_rows.clone()));
     let tray_rows = Rc::new(VecModel::default());
     tray.set_rows(ModelRc::from(tray_rows.clone()));
     let rows = Rc::new(VecModel::default());
@@ -198,6 +229,9 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
         window: window.as_weak(),
         tray: tray.as_weak(),
         tray_rows,
+        watches: Vec::new(),
+        mail_codes: Vec::new(),
+        mail_rows,
         path,
         vault: None,
         rows,
@@ -273,6 +307,27 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
             app.finish(window, result);
         })
     });
+    window.on_open_email(|| with_app(App::open_email));
+    window.on_open_link(|link| {
+        with_app(|_, window| {
+            if webbrowser::open(&link).is_err() {
+                window.set_error(slint::format!("Your browser did not open. Go to {link} yourself."));
+            }
+        })
+    });
+    window.on_connect_mailbox(|| with_app(App::connect_mailbox));
+    window.on_remove_mailbox(|id| {
+        with_app(|app, window| {
+            let Some(vault) = &mut app.vault else { return };
+            if let Err(problem) = vault.remove_mailbox(id) {
+                return window.set_error(problem.into());
+            }
+            app.watches.retain(|watch| watch.id != id);
+            app.mail_codes.retain(|code| code.mailbox != id);
+            app.show_mail(window);
+            app.open_email(window);
+        })
+    });
     window.on_back(|| with_app(|app, window| app.finish(window, Ok(()))));
 }
 
@@ -294,7 +349,9 @@ impl App {
     /// The window was closed, and the app stays in the tray. This also turns the
     /// webcam off.
     fn closed(&mut self, window: &AppWindow) {
-        if matches!(window.get_page(), Page::Add | Page::Edit) {
+        if matches!(window.get_page(), Page::Add | Page::Edit)
+            || (window.get_page() == Page::Email && !window.get_busy())
+        {
             self.finish(window, Ok(()));
         }
     }
@@ -307,7 +364,14 @@ impl App {
         }
         let now = unix_time().as_secs();
         let accounts = self.vault.as_ref().map(|vault| vault.accounts()).unwrap_or_default();
-        let rows: Vec<_> = accounts.iter().map(|a| TrayRow { id: a.id, text: tray_text(a, now) }).collect();
+        let mail = self.mail_codes.iter().take(MAIL_ROWS);
+        let rows: Vec<_> = mail
+            .map(|mail| TrayRow {
+                id: mail.id,
+                text: menu_line(&format!("{} (email)", mail.found.service), &mail.found.code),
+            })
+            .chain(accounts.iter().map(|a| TrayRow { id: a.id, text: tray_text(a, now) }))
+            .collect();
         tray.set_unlocked(self.vault.is_some());
         if !self.tray_rows.iter().eq(rows.iter().cloned()) {
             self.tray_rows.set_vec(rows);
@@ -349,6 +413,7 @@ impl App {
                         Ok(vault) => {
                             app.vault = Some(vault);
                             app.finish(window, Ok(()));
+                            app.watch_mailboxes(window);
                             app.schedule_tick();
                         }
                         Err(problem) => window.set_error(problem.into()),
@@ -360,6 +425,10 @@ impl App {
 
     fn lock(&mut self, window: &AppWindow) {
         self.vault = None;
+        // Closes the connections.
+        self.watches.clear();
+        self.mail_codes.clear();
+        self.show_mail(window);
         self.copied = None;
         self.clear_import(window);
         self.tick.stop();
@@ -420,6 +489,7 @@ impl App {
         let wait = 1000 - unix_time().subsec_millis() + 5;
         self.tick.start(TimerMode::SingleShot, Duration::from_millis(wait.into()), || {
             with_app(|app, window| {
+                app.show_mail(window);
                 app.show_tray();
                 match window.get_page() {
                     _ if !window.window().is_visible() => {}
@@ -433,8 +503,13 @@ impl App {
     }
 
     fn copy(&mut self, window: &AppWindow, id: i32) {
-        let Some(account) = self.vault.as_ref().and_then(|v| v.accounts().iter().find(|a| a.id == id)) else { return };
-        let code = account.code(unix_time().as_secs());
+        let account = self.vault.as_ref().and_then(|v| v.accounts().iter().find(|a| a.id == id));
+        let mail = self.mail_codes.iter().find(|mail| mail.id == id);
+        let Some(code) =
+            account.map(|a| a.code(unix_time().as_secs())).or_else(|| mail.map(|mail| mail.found.code.clone()))
+        else {
+            return;
+        };
         if self.clipboard.is_none() {
             self.clipboard = Clipboard::new().ok();
         }
@@ -447,10 +522,12 @@ impl App {
         window.set_error("".into());
         self.copied = Some(id);
         self.refresh_rows();
+        self.show_mail(window);
         self.copied_timer.start(TimerMode::SingleShot, COPIED_LABEL, || {
-            with_app(|app, _| {
+            with_app(|app, window| {
                 app.copied = None;
                 app.refresh_rows();
+                app.show_mail(window);
             })
         });
         self.clipboard_timer.start(TimerMode::SingleShot, CLIPBOARD_LIFETIME, move || {
@@ -462,6 +539,130 @@ impl App {
                 }
             })
         });
+    }
+
+    fn open_email(&mut self, window: &AppWindow) {
+        clear_draft(window);
+        window.set_adding_mailbox(self.watches.is_empty());
+        window.set_page(Page::Email);
+    }
+
+    /// Tries the login before saving it, so that a typing mistake shows right away.
+    fn connect_mailbox(&mut self, window: &AppWindow) {
+        let mailbox = match read_mailbox(window) {
+            Ok(mailbox) => mailbox,
+            Err(problem) => return window.set_error(problem.into()),
+        };
+        window.set_error("".into());
+        window.set_busy(true);
+        std::thread::spawn(move || {
+            let result = email::check(&mailbox);
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app, window| {
+                    window.set_busy(false);
+                    // The app may have been locked from the tray in the meantime.
+                    let Some(vault) = &mut app.vault else { return };
+                    match result.and_then(|()| vault.add_mailbox(mailbox)) {
+                        Ok(()) => {
+                            app.watch_mailboxes(window);
+                            app.open_email(window);
+                        }
+                        Err(problem) => window.set_error(problem.into()),
+                    }
+                });
+            });
+        });
+    }
+
+    /// Starts watching what is not watched yet, and stops what is no longer saved.
+    fn watch_mailboxes(&mut self, window: &AppWindow) {
+        let Some(vault) = &self.vault else { return };
+        self.watches.retain(|watch| vault.mailboxes().iter().any(|mailbox| mailbox.id == watch.id));
+        for mailbox in vault.mailboxes() {
+            let id = mailbox.id;
+            if self.watches.iter().any(|watch| watch.id == id) {
+                continue;
+            }
+            let running = email::watch(mailbox.clone(), move |event| {
+                let _ =
+                    slint::invoke_from_event_loop(move || with_app(|app, window| app.mail_event(window, id, event)));
+            });
+            self.watches.push(Watch { id, status: Status::Connecting, _running: running });
+        }
+        self.show_mail(window);
+    }
+
+    fn mail_event(&mut self, window: &AppWindow, id: i32, event: email::Event) {
+        // A watch that has just been stopped can still have sent something.
+        let Some(watch) = self.watches.iter_mut().find(|watch| watch.id == id) else { return };
+        match event {
+            email::Event::Watching => watch.status = Status::Watching,
+            email::Event::Waiting(reason) => watch.status = Status::Waiting(reason),
+            email::Event::Refused => watch.status = Status::Refused,
+            email::Event::Code(found) => {
+                if self.mail_codes.iter().any(|mail| mail.mailbox == id && mail.found.message == found.message) {
+                    return;
+                }
+                let next = self.mail_codes.iter().map(|mail| mail.id).min().unwrap_or(0) - 1;
+                self.mail_codes.push(MailCode { id: next, mailbox: id, found });
+                self.mail_codes.sort_by_key(|mail| std::cmp::Reverse((mail.found.arrived, -mail.id)));
+            }
+        }
+        self.show_mail(window);
+        self.show_tray();
+    }
+
+    /// Shows the codes from email and the state of each mailbox, and drops old codes.
+    fn show_mail(&mut self, window: &AppWindow) {
+        let now = unix_time().as_secs();
+        self.mail_codes.retain(|mail| mail.found.arrived + email::LIFETIME.as_secs() > now);
+        let rows: Vec<_> = self
+            .mail_codes
+            .iter()
+            .take(MAIL_ROWS)
+            .map(|mail| MailRow {
+                id: mail.id,
+                service: mail.found.service.as_str().into(),
+                sender: mail.found.sender.as_str().into(),
+                code: mail.found.code.as_str().into(),
+                age: match now.saturating_sub(mail.found.arrived) / 60 {
+                    0 => "Just now".into(),
+                    minutes => slint::format!("{minutes} min ago"),
+                },
+                copied: self.copied == Some(mail.id),
+            })
+            .collect();
+        if !self.mail_rows.iter().eq(rows.iter().cloned()) {
+            self.mail_rows.set_vec(rows);
+        }
+
+        let mailboxes = self.vault.as_ref().map(|vault| vault.mailboxes()).unwrap_or_default();
+        let mut refused = None;
+        let rows: Vec<_> = self
+            .watches
+            .iter()
+            .filter_map(|watch| {
+                let mailbox = mailboxes.iter().find(|mailbox| mailbox.id == watch.id)?;
+                let (status, problem) = match &watch.status {
+                    Status::Connecting => ("Connecting…".into(), false),
+                    Status::Watching => ("Watching for new codes".into(), false),
+                    Status::Waiting(reason) => (slint::format!("Not connected, trying again soon: {reason}"), true),
+                    Status::Refused => {
+                        refused = Some(&mailbox.address);
+                        ("The app password no longer works. Connect this address again with a new one.".into(), true)
+                    }
+                };
+                Some(MailboxRow { id: watch.id, address: mailbox.address.as_str().into(), status, problem })
+            })
+            .collect();
+        window.set_mail_problem(
+            refused
+                .map(|address| slint::format!("{address} is no longer connected. Press the envelope to fix it."))
+                .unwrap_or_default(),
+        );
+        if !window.get_mailboxes().iter().eq(rows.iter().cloned()) {
+            window.set_mailboxes(ModelRc::new(VecModel::from(rows)));
+        }
     }
 
     fn clear_import(&mut self, window: &AppWindow) {
@@ -797,7 +998,10 @@ fn tray_text(account: &vault::Account, now: u64) -> SharedString {
         (issuer, "") => issuer.to_string(),
         (issuer, name) => format!("{issuer} ({name})"),
     };
-    let code = spaced(&account.code(now));
+    menu_line(&name, &spaced(&account.code(now)))
+}
+
+fn menu_line(name: &str, code: &str) -> SharedString {
     // In a menu these characters underline the next letter, unless doubled. After a
     // tab, Windows lines the codes up on the right.
     if cfg!(windows) {
@@ -819,6 +1023,9 @@ fn clear_draft(window: &AppWindow) {
         AppWindow::set_draft_issuer,
         AppWindow::set_draft_name,
         AppWindow::set_draft_code,
+        AppWindow::set_mail_address,
+        AppWindow::set_mail_password,
+        AppWindow::set_mail_server,
         AppWindow::set_error,
     ] {
         set(window, "".into());
@@ -880,6 +1087,43 @@ fn read_draft(window: &AppWindow) -> Result<NewAccount, String> {
     };
     new.check()?;
     Ok(new)
+}
+
+fn read_mailbox(window: &AppWindow) -> Result<email::Mailbox, String> {
+    let address = window.get_mail_address().trim().to_string();
+    let password = window.get_mail_password();
+    if !address.contains('@') {
+        return Err("Type your whole email address, such as name@gmail.com.".into());
+    }
+    if email::is_microsoft(&address) {
+        return Err(
+            "Outlook and Hotmail do not work here yet, because Microsoft needs a different kind of sign-in.".into()
+        );
+    }
+    if password.trim().is_empty() {
+        return Err("Paste the app password first.".into());
+    }
+    let server = match window.get_provider() {
+        Provider::Gmail => "imap.gmail.com".into(),
+        Provider::Yahoo => "imap.mail.yahoo.com".into(),
+        Provider::Icloud => "imap.mail.me.com".into(),
+        Provider::Other => match window.get_mail_server().trim() {
+            "" => email::server_for(&address).ok_or("Type the name of the IMAP server.")?.to_string(),
+            server => server.to_lowercase(),
+        },
+    };
+    let (server, port) = match server.split_once(':') {
+        Some((server, port)) => {
+            (server.to_string(), port.parse().map_err(|_| "The number after the server name is not a port.")?)
+        }
+        None => (server, 993),
+    };
+    // Google and Yahoo show these passwords in groups, but the spaces are not part of them.
+    let password = match window.get_provider() {
+        Provider::Other => password.to_string(),
+        _ => password.split_whitespace().collect(),
+    };
+    Ok(email::Mailbox { id: 0, address, server, port, password: Zeroizing::new(password) })
 }
 
 /// Asks clipboard managers not to keep the code. On Windows this covers the

@@ -1,12 +1,8 @@
 //! Ways an account can get into the vault. Each source turns its own input into
 //! `NewAccount`s, and everything goes through `NewAccount::check` before saving.
 //!
-//! `link.rs` reads otpauth links and `phone.rs` reads pictures of QR codes.
-//!
-//! One later part belongs here: `email.rs`, which watches an IMAP mailbox. It
-//! yields one time codes that already exist rather than accounts, so it needs its
-//! own list in the window. Its login belongs in `vault::Contents`, so that it is
-//! encrypted too.
+//! `link.rs` reads otpauth links and `phone.rs` reads pictures of QR codes. Codes
+//! from email are ready made rather than accounts, so they are in `src/email/`.
 
 pub mod aim;
 pub mod link;

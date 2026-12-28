@@ -2,10 +2,11 @@ import { AboutSlint, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Button, ButtonKind, Choice, Field, IconButton } from "widgets.slint";
 import { Distance, Guide, Hint } from "guide.slint";
+import { EmailSetup, MailboxList, MailboxRow, MailCodeRow, MailRow, Provider } from "email.slint";
 import { Tray, TrayRow } from "tray.slint";
-export { Theme, Hint, Tray, TrayRow }
+export { Theme, Hint, MailboxRow, MailRow, Provider, Tray, TrayRow }
 
-export enum Page { blocked, create, unlock, codes, add, edit, about }
+export enum Page { blocked, create, unlock, codes, add, edit, email, about }
 
 // The ways to add an account, in the order of the tabs.
 export enum Method { picture, webcam, key }
@@ -301,6 +302,20 @@ export component AppWindow inherits Window {
     in property <float> good-from;
     in property <float> good-to;
 
+    in property <[MailRow]> mail-rows;
+    in property <[MailboxRow]> mailboxes;
+    // A connected mailbox that needs attention.
+    in property <string> mail-problem;
+    in-out property <bool> adding-mailbox;
+    in-out property <Provider> provider;
+    in-out property <string> mail-address;
+    in-out property <string> mail-password;
+    in-out property <string> mail-server;
+
+    callback open-email;
+    callback open-link(string);
+    callback connect-mailbox;
+    callback remove-mailbox(int);
     callback method-changed;
     callback next-camera;
     callback paste() -> bool;
@@ -317,7 +332,7 @@ export component AppWindow inherits Window {
 
     keys := FocusScope {
         capture-key-pressed(event) => {
-            if (event.text == Key.Escape && !root.busy && (root.page == Page.add || root.page == Page.edit)) {
+            if (event.text == Key.Escape && !root.busy && (root.page == Page.add || root.page == Page.edit || root.page == Page.email)) {
                 root.back();
                 return accept;
             }
@@ -374,7 +389,7 @@ export component AppWindow inherits Window {
             alignment: start;
             Title { text: "About OTP Manager"; back => { root.page = Page.unlock; } }
             Text {
-                text: "Your accounts are kept on this computer, in one file encrypted with your master password. This version makes no network connections.";
+                text: "Your accounts are kept on this computer, in one file encrypted with your master password. The app only goes online to read email, and only if you connect a mailbox.";
                 color: Theme.text;
                 wrap: word-wrap;
             }
@@ -399,6 +414,11 @@ export component AppWindow inherits Window {
                     init => { self.focus(); }
                 }
                 IconButton {
+                    icon: @image-url("icons/mail.svg");
+                    label: "Codes from email";
+                    clicked => { root.open-email(); }
+                }
+                IconButton {
                     icon: @image-url("icons/lock.svg");
                     label: "Lock";
                     clicked => { root.lock(); }
@@ -414,6 +434,21 @@ export component AppWindow inherits Window {
                 padding: 14px;
                 padding-top: 0px;
                 Problem { text: root.error; }
+            }
+            if root.mail-problem != "": HorizontalLayout {
+                padding: 14px;
+                padding-top: 0px;
+                Problem { text: root.mail-problem; }
+            }
+            if root.mail-rows.length > 0: VerticalLayout {
+                padding: 14px;
+                padding-top: 0px;
+                spacing: 8px;
+                Text { text: "From your email"; height: 16px; font-size: 13px; color: Theme.muted; }
+                for row in root.mail-rows: MailCodeRow {
+                    entry: row;
+                    copy => { root.copy(row.id); }
+                }
             }
             if root.rows.length > 0: ListView {
                 for row in root.rows: CodeRow {
@@ -447,8 +482,10 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Keeps the keyboard, so that Ctrl+V works while no text field is showing.
-        if root.page == Page.add && root.method != Method.key: FocusScope {
+        // Keeps the keyboard, so that Ctrl+V and Esc work while no text field has it.
+        if (root.page == Page.add && root.method != Method.key) || root.page == Page.email: FocusScope {
+            property <bool> adding: root.adding-mailbox;
+            changed adding => { self.focus(); }
             width: 0px;
             height: 0px;
             init => { self.focus(); }
@@ -644,6 +681,30 @@ export component AppWindow inherits Window {
                 }
             }
             if root.method == Method.key: Button { text: "Add account"; clicked => { root.save-new(); } }
+        }
+
+        if root.page == Page.email: VerticalLayout {
+            width: 100%;
+            height: 100%;
+            padding: 14px;
+            spacing: 14px;
+            Title { text: root.adding-mailbox ? "Connect your email" : "Codes from email"; back => { if (!root.busy) { root.back(); } } }
+            if !root.adding-mailbox: MailboxList {
+                mailboxes: root.mailboxes;
+                add => { root.adding-mailbox = true; }
+                remove(id) => { root.remove-mailbox(id); }
+            }
+            if !root.adding-mailbox && root.error != "": Problem { text: root.error; }
+            if root.adding-mailbox: EmailSetup {
+                provider <=> root.provider;
+                address <=> root.mail-address;
+                password <=> root.mail-password;
+                server <=> root.mail-server;
+                error <=> root.error;
+                busy: root.busy;
+                open(link) => { root.open-link(link); }
+                connect => { root.connect-mailbox(); }
+            }
         }
 
         if root.page == Page.edit: VerticalLayout {

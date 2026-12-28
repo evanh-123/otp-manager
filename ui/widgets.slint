@@ -167,12 +167,12 @@ export component Choice {
     in property <string> label;
     in property <[string]> options;
     in-out property <int> selected;
-    callback changed-by-user;
+    callback chosen(int);
     vertical-stretch: 0;
 
     VerticalLayout {
         spacing: 6px;
-        Text {
+        if root.label != "": Text {
             text: root.label;
             font-size: 13px;
             color: Theme.muted;
@@ -187,7 +187,7 @@ export component Choice {
                 spacing: 4px;
                 for option[index] in root.options: FocusScope {
                     property <bool> on: index == root.selected;
-                    function choose() { root.selected = index; root.changed-by-user(); }
+                    function choose() { if (!on) { root.chosen(index); } }
                     horizontal-stretch: 1;
                     accessible-role: radio-button;
                     accessible-label: option;

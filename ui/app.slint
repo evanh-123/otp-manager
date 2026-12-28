@@ -5,6 +5,9 @@ export { Theme }
 
 export enum Page { blocked, create, unlock, codes, add, edit, about }
 
+// The ways to add an account, in the order of the tabs.
+export enum Method { picture, webcam, key }
+
 export struct Row {
     id: int,
     issuer: string,
@@ -14,6 +17,54 @@ export struct Row {
     // Share of the period that is left, from 0 to 1.
     left: float,
     copied: bool,
+}
+
+export struct ImportRow {
+    title: string,
+    detail: string,
+    status: string,
+    new: bool,
+}
+
+component FoundRow {
+    in property <ImportRow> entry;
+    height: 58px;
+
+    Rectangle {
+        y: 0;
+        height: 52px;
+        border-radius: Theme.radius;
+        background: Theme.surface;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text {
+                    text: entry.title;
+                    font-weight: 600;
+                    color: entry.new ? Theme.text : Theme.muted;
+                    overflow: elide;
+                }
+                if entry.detail != "": Text {
+                    text: entry.detail;
+                    font-size: 13px;
+                    color: Theme.muted;
+                    overflow: elide;
+                }
+            }
+            Text {
+                text: entry.status;
+                font-size: 13px;
+                font-weight: entry.new ? 600 : 400;
+                color: entry.new ? Theme.accent : Theme.muted;
+                vertical-alignment: center;
+            }
+        }
+    }
 }
 
 component CodeRow {
@@ -232,6 +283,23 @@ export component AppWindow inherits Window {
     callback copy(int);
     callback copy-first;
     callback open-add;
+    in property <[ImportRow]> import-rows;
+    in property <int> import-new;
+    in property <string> import-missing;
+
+    in-out property <Method> method;
+    // Whether anything found came from a file, which then still has the secrets.
+    in property <bool> from-files;
+    in property <string> screenshot-keys;
+    in property <image> camera-picture;
+    in property <string> camera-name;
+    in property <int> camera-count;
+
+    callback method-changed;
+    callback next-camera;
+    callback paste() -> bool;
+    callback choose-images;
+    callback save-import;
     callback secret-edited;
     callback draft-changed;
     callback save-new;
@@ -243,7 +311,7 @@ export component AppWindow inherits Window {
 
     keys := FocusScope {
         capture-key-pressed(event) => {
-            if (event.text == Key.Escape && (root.page == Page.add || root.page == Page.edit)) {
+            if (event.text == Key.Escape && !root.busy && (root.page == Page.add || root.page == Page.edit)) {
                 root.back();
                 return accept;
             }
@@ -255,6 +323,10 @@ export component AppWindow inherits Window {
                 root.query = "";
                 root.search();
                 return accept;
+            }
+            if (event.modifiers.control && event.text == "v" && root.page == Page.add) {
+                if (root.paste()) { return accept; }
+                return reject;
             }
             if (event.modifiers.control && root.page == Page.codes) {
                 if (event.text == "f") { root.search-focus-requests += 1; return accept; }
@@ -357,7 +429,7 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
                 if root.account-count == 0: Text {
-                    text: "Add one with the secret key or otpauth link that a website shows when you turn on two step sign in.";
+                    text: "Add one with the QR code or setup key that a website shows, or bring over all your codes from Google Authenticator.";
                     color: Theme.muted;
                     horizontal-alignment: center;
                     wrap: word-wrap;
@@ -369,19 +441,138 @@ export component AppWindow inherits Window {
             }
         }
 
+        // Keeps the keyboard, so that Ctrl+V works while no text field is showing.
+        if root.page == Page.add && root.method != Method.key: FocusScope {
+            width: 0px;
+            height: 0px;
+            init => { self.focus(); }
+        }
+
         if root.page == Page.add: VerticalLayout {
             width: 100%;
             height: 100%;
             padding: 14px;
-            spacing: 12px;
-            Title { text: "Add account"; back => { root.back(); } }
-            Flickable {
+            spacing: 14px;
+            Title { text: "Add accounts"; back => { if (!root.busy) { root.back(); } } }
+            Choice {
+                options: ["QR code", "Webcam", "Setup key"];
+                selected: root.method == Method.picture ? 0 : root.method == Method.webcam ? 1 : 2;
+                chosen(index) => {
+                    root.method = index == 0 ? Method.picture : index == 1 ? Method.webcam : Method.key;
+                    root.method-changed();
+                }
+            }
+
+            if root.method == Method.webcam: Rectangle {
+                height: 200px;
+                border-radius: Theme.radius;
+                background: #0c151b;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.camera-picture;
+                    image-fit: cover;
+                }
+                if root.camera-picture.width == 0: Text {
+                    text: root.error == "" ? "Starting the webcam…" : "No picture";
+                    color: #9db1bc;
+                }
+            }
+            if root.method == Method.webcam && root.camera-count > 1: HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: root.camera-name;
+                    font-size: 13px;
+                    color: Theme.muted;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Button { text: "Switch camera"; kind: ButtonKind.plain; clicked => { root.next-camera(); } }
+            }
+            if root.method == Method.webcam && root.import-rows.length == 0: Text {
+                text: "Hold the QR code up to the camera.\n\nFor your Google Authenticator codes, open its menu on your phone and tap Transfer codes, then Export codes. Show each QR code it gives you.";
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+
+            if root.method == Method.picture && root.import-rows.length == 0: Rectangle {
+                vertical-stretch: 1;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    alignment: center;
+                    Text {
+                        text: "Is the QR code on your screen?";
+                        font-size: 17px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Take a screenshot of it with " + root.screenshot-keys + ", then press Ctrl + V here.";
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Moving from Google Authenticator? Use the Webcam tab, or choose pictures of the export.";
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if root.method != Method.key && root.error != "": Problem { text: root.error; }
+            if root.method != Method.key && root.import-missing != "": Problem { text: root.import-missing; }
+            if root.method != Method.key && root.import-rows.length > 0: ListView {
+                min-height: 60px;
+                for row in root.import-rows: FoundRow { entry: row; }
+            }
+            if root.method != Method.key && root.import-rows.length > 0 && root.from-files: Text {
+                text: "The image files still contain your secrets. Delete them once you are done.";
+                font-size: 13px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+            if root.method == Method.webcam && root.import-rows.length == 0: Rectangle { vertical-stretch: 1; }
+            if root.method == Method.picture: HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: root.busy ? "Reading…" : "Paste";
+                    kind: root.import-rows.length == 0 ? ButtonKind.primary : ButtonKind.plain;
+                    enabled: !root.busy;
+                    horizontal-stretch: 1;
+                    clicked => { root.paste(); }
+                }
+                Button {
+                    text: "Choose images";
+                    kind: ButtonKind.plain;
+                    enabled: !root.busy;
+                    horizontal-stretch: 1;
+                    clicked => { root.choose-images(); }
+                }
+            }
+            if root.method != Method.key && root.import-rows.length > 0: Button {
+                text: root.import-new == 0 ? "Nothing new to add" : root.import-new == 1 ? "Add 1 account" : "Add " + root.import-new + " accounts";
+                enabled: !root.busy && root.import-new > 0;
+                clicked => { root.save-import(); }
+            }
+
+            if root.method == Method.key: Flickable {
                 content-height: max(self.height, form.preferred-height);
                 form := VerticalLayout {
                     alignment: start;
                     spacing: 14px;
                     Field {
-                        label: "Secret key or otpauth link";
+                        label: "Setup key or otpauth link";
                         text <=> root.draft-secret;
                         edited => { root.secret-edited(); }
                         accepted => { root.save-new(); }
@@ -398,7 +589,7 @@ export component AppWindow inherits Window {
                         label: "Algorithm";
                         options: ["SHA1", "SHA256", "SHA512"];
                         selected <=> root.draft-algorithm;
-                        changed-by-user => { root.draft-changed(); }
+                        chosen(index) => { self.selected = index; root.draft-changed(); }
                     }
                     if root.show-options: HorizontalLayout {
                         spacing: 12px;
@@ -406,7 +597,7 @@ export component AppWindow inherits Window {
                             label: "Digits";
                             options: ["6", "8"];
                             selected <=> root.draft-digits;
-                            changed-by-user => { root.draft-changed(); }
+                            chosen(index) => { self.selected = index; root.draft-changed(); }
                         }
                         Field {
                             label: "Period in seconds";
@@ -434,7 +625,7 @@ export component AppWindow inherits Window {
                     if root.error != "": Problem { text: root.error; }
                 }
             }
-            Button { text: "Add account"; clicked => { root.save-new(); } }
+            if root.method == Method.key: Button { text: "Add account"; clicked => { root.save-new(); } }
         }
 
         if root.page == Page.edit: VerticalLayout {

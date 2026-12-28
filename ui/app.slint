@@ -1,0 +1,483 @@
+import { AboutSlint, ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Button, ButtonKind, Choice, Field, IconButton } from "widgets.slint";
+export { Theme }
+
+export enum Page { blocked, create, unlock, codes, add, edit, about }
+
+export struct Row {
+    id: int,
+    issuer: string,
+    name: string,
+    code: string,
+    seconds: int,
+    // Share of the period that is left, from 0 to 1.
+    left: float,
+    copied: bool,
+}
+
+component CodeRow {
+    in property <Row> entry;
+    callback copy;
+    callback edit;
+    property <bool> ending: entry.seconds <= 5;
+    height: 92px;
+
+    focus := FocusScope {
+        x: 14px;
+        width: parent.width - 28px;
+        height: 84px;
+        accessible-role: button;
+        accessible-label: "Copy code for " + entry.issuer + " " + entry.name;
+        accessible-value: entry.code;
+        accessible-action-default => { root.copy(); }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.copy(); return accept; }
+            reject
+        }
+        Rectangle {
+            border-radius: Theme.radius;
+            background: touch.has-hover ? Theme.hover : Theme.surface;
+            clip: true;
+
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.copy(); }
+            }
+            HorizontalLayout {
+                x: 16px;
+                y: 11px;
+                width: parent.width - 60px;
+                height: 18px;
+                spacing: 7px;
+                alignment: start;
+                Text {
+                    text: entry.issuer != "" ? entry.issuer : entry.name;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    max-width: 200px;
+                }
+                if entry.issuer != "": Text {
+                    text: entry.name;
+                    font-size: 13px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+            Text {
+                x: 16px;
+                y: 32px;
+                text: entry.code;
+                font-family: Theme.digits;
+                font-size: 31px;
+                color: Theme.text;
+            }
+            Text {
+                x: parent.width - self.width - 16px;
+                y: 49px;
+                text: entry.copied ? "Copied" : entry.seconds + " s";
+                font-size: 13px;
+                font-weight: entry.copied ? 600 : 400;
+                color: entry.copied ? Theme.accent : ending ? Theme.warning : Theme.muted;
+            }
+            IconButton {
+                x: parent.width - self.width - 7px;
+                y: 5px;
+                size: 30px;
+                icon: @image-url("icons/edit.svg");
+                label: "Edit " + entry.issuer + " " + entry.name;
+                clicked => { root.edit(); }
+            }
+            // The time left, draining towards the left edge.
+            Rectangle {
+                x: 0;
+                y: parent.height - 3px;
+                width: parent.width * entry.left;
+                height: 3px;
+                background: ending ? Theme.warning : Theme.accent;
+            }
+            if focus.has-focus: Rectangle {
+                border-radius: Theme.radius;
+                border-width: 2px;
+                border-color: Theme.accent;
+            }
+        }
+    }
+}
+
+component Title inherits HorizontalLayout {
+    in property <string> text;
+    callback back;
+    spacing: 6px;
+    IconButton {
+        icon: @image-url("icons/back.svg");
+        label: "Back";
+        clicked => { root.back(); }
+    }
+    Text {
+        text: root.text;
+        font-size: 18px;
+        font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+}
+
+component Problem inherits Text {
+    font-size: 13px;
+    color: Theme.warning;
+    wrap: word-wrap;
+}
+
+component PasswordPage {
+    in property <bool> creating;
+    in property <bool> busy;
+    in-out property <string> error;
+    callback submit(string, string);
+    callback about;
+    function go() { if (!root.busy) { root.submit(first.text, second.text); } }
+    init => { first.focus(); }
+
+    VerticalLayout {
+        padding: 28px;
+        alignment: center;
+        spacing: 16px;
+        HorizontalLayout {
+            alignment: start;
+            Image { source: @image-url("icons/app.svg"); width: 52px; height: 52px; }
+        }
+        Text {
+            text: root.creating ? "Choose a master password" : "Unlock your codes";
+            font-size: 21px;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        if root.creating: Text {
+            text: "It encrypts your accounts on this computer. If you forget it, they cannot be recovered.";
+            font-size: 14px;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+        first := Field {
+            label: "Master password";
+            password: true;
+            enabled: !root.busy;
+            edited => { root.error = ""; }
+            accepted => { if (root.creating) { second.focus(); } else { root.go(); } }
+        }
+        // Kept in the tree so that Enter can move to it, and given no room when unlocking.
+        second := Field {
+            visible: root.creating;
+            height: root.creating ? self.preferred-height : 0px;
+            label: "Type it again";
+            password: true;
+            enabled: root.creating && !root.busy;
+            edited => { root.error = ""; }
+            accepted => { root.go(); }
+        }
+        if root.error != "": Problem { text: root.error; }
+        Button {
+            text: root.busy ? "Working…" : root.creating ? "Create vault" : "Unlock";
+            enabled: !root.busy;
+            clicked => { root.go(); }
+        }
+        if !root.creating: Button {
+            text: "About";
+            kind: ButtonKind.plain;
+            enabled: !root.busy;
+            clicked => { root.about(); }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "OTP Manager";
+    icon: @image-url("icons/app.svg");
+    background: Theme.background;
+    preferred-width: 380px;
+    preferred-height: 620px;
+    min-width: 320px;
+    min-height: 420px;
+    default-font-size: 14px;
+
+    in-out property <Page> page;
+    in-out property <string> error;
+    in property <bool> busy;
+    in property <string> blocked-reason;
+
+    in property <[Row]> rows;
+    in property <int> account-count;
+    in-out property <string> query;
+
+    in-out property <string> draft-secret;
+    in-out property <string> draft-issuer;
+    in-out property <string> draft-name;
+    in-out property <int> draft-algorithm;
+    in-out property <int> draft-digits;
+    in-out property <string> draft-period: "30";
+    in property <string> draft-code;
+    in-out property <bool> show-options;
+    in property <int> edit-id;
+    in-out property <bool> confirm-delete;
+
+    callback submit-password(string, string);
+    callback lock;
+    callback search;
+    callback copy(int);
+    callback copy-first;
+    callback open-add;
+    callback secret-edited;
+    callback draft-changed;
+    callback save-new;
+    callback open-edit(int);
+    callback save-edit;
+    callback delete(int);
+    callback back;
+    property <int> search-focus-requests;
+
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape && (root.page == Page.add || root.page == Page.edit)) {
+                root.back();
+                return accept;
+            }
+            if (event.text == Key.Escape && root.page == Page.about) {
+                root.page = Page.unlock;
+                return accept;
+            }
+            if (event.text == Key.Escape && root.page == Page.codes && root.query != "") {
+                root.query = "";
+                root.search();
+                return accept;
+            }
+            if (event.modifiers.control && root.page == Page.codes) {
+                if (event.text == "f") { root.search-focus-requests += 1; return accept; }
+                if (event.text == "n") { root.open-add(); return accept; }
+                if (event.text == "l") { root.lock(); return accept; }
+            }
+            reject
+        }
+
+        if root.page == Page.blocked: VerticalLayout {
+            width: 100%;
+            height: 100%;
+            padding: 28px;
+            alignment: center;
+            Text {
+                text: root.blocked-reason;
+                font-size: 16px;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.page == Page.create || root.page == Page.unlock: PasswordPage {
+            width: 100%;
+            height: 100%;
+            creating: root.page == Page.create;
+            busy: root.busy;
+            error <=> root.error;
+            submit(first, second) => { root.submit-password(first, second); }
+            about => { root.error = ""; root.page = Page.about; }
+        }
+
+        // Slint's royalty free licence asks for its badge on an about screen.
+        if root.page == Page.about: VerticalLayout {
+            width: 100%;
+            height: 100%;
+            padding: 14px;
+            spacing: 14px;
+            alignment: start;
+            Title { text: "About OTP Manager"; back => { root.page = Page.unlock; } }
+            Text {
+                text: "Your accounts are kept on this computer, in one file encrypted with your master password. This version makes no network connections.";
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            AboutSlint { height: 120px; }
+        }
+
+        if root.page == Page.codes: VerticalLayout {
+            width: 100%;
+            height: 100%;
+            HorizontalLayout {
+                padding: 14px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                Field {
+                    property <int> requests: root.search-focus-requests;
+                    changed requests => { self.focus(); }
+                    placeholder: "Search";
+                    icon: @image-url("icons/search.svg");
+                    text <=> root.query;
+                    edited => { root.search(); }
+                    accepted => { root.copy-first(); }
+                    init => { self.focus(); }
+                }
+                IconButton {
+                    icon: @image-url("icons/lock.svg");
+                    label: "Lock";
+                    clicked => { root.lock(); }
+                }
+                IconButton {
+                    icon: @image-url("icons/add.svg");
+                    label: "Add account";
+                    strong: true;
+                    clicked => { root.open-add(); }
+                }
+            }
+            if root.error != "": HorizontalLayout {
+                padding: 14px;
+                padding-top: 0px;
+                Problem { text: root.error; }
+            }
+            if root.rows.length > 0: ListView {
+                for row in root.rows: CodeRow {
+                    entry: row;
+                    copy => { root.copy(row.id); }
+                    edit => { root.open-edit(row.id); }
+                }
+            }
+            if root.rows.length == 0: VerticalLayout {
+                padding: 28px;
+                alignment: center;
+                spacing: 16px;
+                Text {
+                    text: root.account-count == 0 ? "No accounts yet" : "Nothing matches “" + root.query + "”";
+                    font-size: 18px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.account-count == 0: Text {
+                    text: "Add one with the secret key or otpauth link that a website shows when you turn on two step sign in.";
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.account-count == 0: HorizontalLayout {
+                    alignment: center;
+                    Button { text: "Add account"; clicked => { root.open-add(); } }
+                }
+            }
+        }
+
+        if root.page == Page.add: VerticalLayout {
+            width: 100%;
+            height: 100%;
+            padding: 14px;
+            spacing: 12px;
+            Title { text: "Add account"; back => { root.back(); } }
+            Flickable {
+                content-height: max(self.height, form.preferred-height);
+                form := VerticalLayout {
+                    alignment: start;
+                    spacing: 14px;
+                    Field {
+                        label: "Secret key or otpauth link";
+                        text <=> root.draft-secret;
+                        edited => { root.secret-edited(); }
+                        accepted => { root.save-new(); }
+                        init => { self.focus(); }
+                    }
+                    Field { label: "Service"; text <=> root.draft-issuer; accepted => { root.save-new(); } }
+                    Field { label: "Account name"; text <=> root.draft-name; accepted => { root.save-new(); } }
+                    if !root.show-options: Button {
+                        text: "Code options";
+                        kind: ButtonKind.plain;
+                        clicked => { root.show-options = true; }
+                    }
+                    if root.show-options: Choice {
+                        label: "Algorithm";
+                        options: ["SHA1", "SHA256", "SHA512"];
+                        selected <=> root.draft-algorithm;
+                        changed-by-user => { root.draft-changed(); }
+                    }
+                    if root.show-options: HorizontalLayout {
+                        spacing: 12px;
+                        Choice {
+                            label: "Digits";
+                            options: ["6", "8"];
+                            selected <=> root.draft-digits;
+                            changed-by-user => { root.draft-changed(); }
+                        }
+                        Field {
+                            label: "Period in seconds";
+                            text <=> root.draft-period;
+                            edited => { root.draft-changed(); }
+                            accepted => { root.save-new(); }
+                        }
+                    }
+                    if root.draft-code != "": HorizontalLayout {
+                        spacing: 12px;
+                        alignment: space-between;
+                        Text {
+                            text: "Code right now";
+                            font-size: 13px;
+                            color: Theme.muted;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.draft-code;
+                            font-family: Theme.digits;
+                            font-size: 22px;
+                            color: Theme.text;
+                        }
+                    }
+                    if root.error != "": Problem { text: root.error; }
+                }
+            }
+            Button { text: "Add account"; clicked => { root.save-new(); } }
+        }
+
+        if root.page == Page.edit: VerticalLayout {
+            width: 100%;
+            height: 100%;
+            padding: 14px;
+            spacing: 14px;
+            Title { text: "Edit account"; back => { root.back(); } }
+            Field {
+                label: "Service";
+                text <=> root.draft-issuer;
+                accepted => { root.save-edit(); }
+                init => { self.focus(); }
+            }
+            Field { label: "Account name"; text <=> root.draft-name; accepted => { root.save-edit(); } }
+            if root.error != "": Problem { text: root.error; }
+            Button { text: "Save changes"; clicked => { root.save-edit(); } }
+            Rectangle { vertical-stretch: 1; }
+            if !root.confirm-delete: Button {
+                text: "Delete account";
+                kind: ButtonKind.plain;
+                clicked => { root.confirm-delete = true; }
+            }
+            if root.confirm-delete: Text {
+                text: "Delete this account? Its secret is erased from this computer. Turn off two step sign in on the website first, or you may be locked out.";
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            if root.confirm-delete: HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: "Keep it";
+                    kind: ButtonKind.plain;
+                    horizontal-stretch: 1;
+                    clicked => { root.confirm-delete = false; }
+                }
+                Button {
+                    text: "Delete account";
+                    kind: ButtonKind.danger;
+                    horizontal-stretch: 1;
+                    clicked => { root.delete(root.edit-id); }
+                }
+            }
+        }
+    }
+}

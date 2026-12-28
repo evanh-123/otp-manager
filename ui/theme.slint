@@ -1,0 +1,18 @@
+import { Palette } from "std-widgets.slint";
+import "fonts/JetBrainsMono-Digits.ttf";
+
+// Follows the light or dark setting of the system.
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> background: dark ? #14232d : #eaf0f1;
+    out property <color> surface: dark ? #1d303c : #ffffff;
+    out property <color> hover: dark ? #253b49 : #f6f9f9;
+    out property <color> line: dark ? #35505f : #c5d1d5;
+    out property <color> text: dark ? #eef3f4 : #14232d;
+    out property <color> muted: dark ? #9db1bc : #52656f;
+    out property <color> accent: dark ? #5cc8b0 : #0d7565;
+    out property <color> on-accent: dark ? #10201f : #ffffff;
+    out property <color> warning: dark ? #ff9b73 : #b8431f;
+    out property <length> radius: 10px;
+    out property <string> digits: "JetBrains Mono";
+}

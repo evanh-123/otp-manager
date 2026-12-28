@@ -38,6 +38,11 @@ struct App {
     watches: Vec<Watch>,
     /// Newest first.
     mail_codes: Vec<MailCode>,
+    /// Mailbox and message of codes that were used or removed. These would come back
+    /// otherwise, because connecting again also reads recent email.
+    mail_done: Vec<(i32, (u32, u32))>,
+    /// Never used twice, so that a menu that is still open cannot copy a newer code.
+    last_mail_id: i32,
     mail_rows: Rc<VecModel<MailRow>>,
     path: PathBuf,
     /// `Some` while unlocked.
@@ -62,7 +67,9 @@ struct App {
 struct Watch {
     id: i32,
     status: Status,
-    _running: email::Running,
+    /// Whether it was asked to look for new email right now.
+    checking: bool,
+    running: email::Running,
 }
 
 enum Status {
@@ -77,6 +84,8 @@ struct MailCode {
     id: i32,
     mailbox: i32,
     found: email::Code,
+    /// When to stop showing it, in Unix time. Sooner once it has been copied.
+    until: u64,
 }
 
 /// Only the newest codes from email are shown.
@@ -231,6 +240,8 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
         tray_rows,
         watches: Vec::new(),
         mail_codes: Vec::new(),
+        mail_done: Vec::new(),
+        last_mail_id: 0,
         mail_rows,
         path,
         vault: None,
@@ -307,6 +318,8 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
             app.finish(window, result);
         })
     });
+    window.on_refresh_mail(|| with_app(App::refresh_mail));
+    window.on_dismiss_mail(|id| with_app(|app, window| app.dismiss_mail(window, id)));
     window.on_open_email(|| with_app(App::open_email));
     window.on_open_link(|link| {
         with_app(|_, window| {
@@ -521,6 +534,9 @@ impl App {
         }
         window.set_error("".into());
         self.copied = Some(id);
+        if let Some(mail) = self.mail_codes.iter_mut().find(|mail| mail.id == id) {
+            mail.until = mail.until.min(unix_time().as_secs() + CLIPBOARD_LIFETIME.as_secs());
+        }
         self.refresh_rows();
         self.show_mail(window);
         self.copied_timer.start(TimerMode::SingleShot, COPIED_LABEL, || {
@@ -587,7 +603,7 @@ impl App {
                 let _ =
                     slint::invoke_from_event_loop(move || with_app(|app, window| app.mail_event(window, id, event)));
             });
-            self.watches.push(Watch { id, status: Status::Connecting, _running: running });
+            self.watches.push(Watch { id, status: Status::Connecting, checking: false, running });
         }
         self.show_mail(window);
     }
@@ -595,18 +611,42 @@ impl App {
     fn mail_event(&mut self, window: &AppWindow, id: i32, event: email::Event) {
         // A watch that has just been stopped can still have sent something.
         let Some(watch) = self.watches.iter_mut().find(|watch| watch.id == id) else { return };
+        if !matches!(event, email::Event::Code(_)) {
+            watch.checking = false;
+        }
         match event {
+            email::Event::Checked => {}
             email::Event::Watching => watch.status = Status::Watching,
             email::Event::Waiting(reason) => watch.status = Status::Waiting(reason),
             email::Event::Refused => watch.status = Status::Refused,
             email::Event::Code(found) => {
-                if self.mail_codes.iter().any(|mail| mail.mailbox == id && mail.found.message == found.message) {
+                let shown =
+                    self.mail_codes.iter().any(|mail| mail.mailbox == id && mail.found.message == found.message);
+                if shown || self.mail_done.contains(&(id, found.message)) {
                     return;
                 }
-                let next = self.mail_codes.iter().map(|mail| mail.id).min().unwrap_or(0) - 1;
-                self.mail_codes.push(MailCode { id: next, mailbox: id, found });
+                self.last_mail_id -= 1;
+                let until = found.arrived + email::LIFETIME.as_secs();
+                self.mail_codes.push(MailCode { id: self.last_mail_id, mailbox: id, found, until });
                 self.mail_codes.sort_by_key(|mail| std::cmp::Reverse((mail.found.arrived, -mail.id)));
             }
+        }
+        self.show_mail(window);
+        self.show_tray();
+    }
+
+    fn refresh_mail(&mut self, window: &AppWindow) {
+        for watch in &mut self.watches {
+            watch.checking = watch.running.check();
+        }
+        // The others were given up, because their login was refused. Try those again.
+        self.watches.retain(|watch| watch.checking);
+        self.watch_mailboxes(window);
+    }
+
+    fn dismiss_mail(&mut self, window: &AppWindow, id: i32) {
+        if let Some(mail) = self.mail_codes.iter_mut().find(|mail| mail.id == id) {
+            mail.until = 0;
         }
         self.show_mail(window);
         self.show_tray();
@@ -615,7 +655,9 @@ impl App {
     /// Shows the codes from email and the state of each mailbox, and drops old codes.
     fn show_mail(&mut self, window: &AppWindow) {
         let now = unix_time().as_secs();
-        self.mail_codes.retain(|mail| mail.found.arrived + email::LIFETIME.as_secs() > now);
+        for mail in self.mail_codes.extract_if(.., |mail| mail.until <= now) {
+            self.mail_done.push((mail.mailbox, mail.found.message));
+        }
         let rows: Vec<_> = self
             .mail_codes
             .iter()
@@ -655,6 +697,10 @@ impl App {
                 Some(MailboxRow { id: watch.id, address: mailbox.address.as_str().into(), status, problem })
             })
             .collect();
+        window.set_mail_offline(self.watches.iter().any(|watch| matches!(watch.status, Status::Waiting(_))));
+        window.set_mail_checking(
+            self.watches.iter().any(|watch| watch.checking || matches!(watch.status, Status::Connecting)),
+        );
         window.set_mail_problem(
             refused
                 .map(|address| slint::format!("{address} is no longer connected. Press the envelope to fix it."))

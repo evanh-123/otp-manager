@@ -16,10 +16,9 @@ use zeroize::Zeroizing;
 
 /// How long a code is shown. Few services accept one for longer.
 pub const LIFETIME: Duration = Duration::from_secs(15 * 60);
-/// How often a quiet connection is used, to notice soon that it was lost.
-const CHECK: Duration = Duration::from_secs(60);
-/// How often to ask a server that cannot tell by itself.
-const POLL: Duration = Duration::from_secs(15);
+/// How often to look for new email. Servers that support it also tell right away, but
+/// Gmail can be half a minute late with that.
+const CHECK: Duration = Duration::from_secs(5);
 const RETRY: [u64; 5] = [3, 10, 30, 60, 180];
 
 /// A saved mailbox.
@@ -58,13 +57,29 @@ pub enum Event {
     Waiting(String),
     /// Given up.
     Refused,
+    /// What `Running::check` asked for is done.
+    Checked,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Signal {
+    None,
+    Check,
+    Stop,
 }
 
 /// Watches for as long as it exists.
 pub struct Running {
     connection: Arc<Mutex<Option<TcpStream>>>,
-    /// Closing this ends every wait of the thread.
-    _stop: Sender<()>,
+    /// Sending asks for a check right now. Closing this ends every wait of the thread.
+    signals: Sender<()>,
+}
+
+impl Running {
+    /// Looks for new email right now. Returns false if the watching was given up.
+    pub fn check(&self) -> bool {
+        self.signals.send(()).is_ok()
+    }
 }
 
 impl Drop for Running {
@@ -80,13 +95,13 @@ impl Drop for Running {
 
 pub fn watch(mailbox: Mailbox, mut handle: impl FnMut(Event) + Send + 'static) -> Running {
     let connection = Arc::new(Mutex::new(None));
-    let (stop, stopped) = channel();
-    let watcher = Watcher { mailbox, connection: connection.clone(), stopped };
+    let (sender, signals) = channel();
+    let watcher = Watcher { mailbox, connection: connection.clone(), signals };
     std::thread::spawn(move || {
         let mut failures = 0;
         loop {
             let problem = watcher.run(&mut handle, &mut failures);
-            if watcher.wait(Duration::ZERO) {
+            if watcher.signal(Duration::ZERO) == Signal::Stop {
                 return;
             }
             match problem {
@@ -95,12 +110,12 @@ pub fn watch(mailbox: Mailbox, mut handle: impl FnMut(Event) + Send + 'static) -
             }
             let seconds = RETRY[usize::min(failures, RETRY.len() - 1)];
             failures += 1;
-            if watcher.wait(Duration::from_secs(seconds)) {
+            if watcher.signal(Duration::from_secs(seconds)) == Signal::Stop {
                 return;
             }
         }
     });
-    Running { connection, _stop: stop }
+    Running { connection, signals: sender }
 }
 
 /// Signs in once, to check what someone typed. Takes up to a minute if nothing answers.
@@ -176,13 +191,17 @@ fn sign_in(mailbox: &Mailbox, connected: impl Fn(&TcpStream)) -> Result<Session,
 struct Watcher {
     mailbox: Mailbox,
     connection: Arc<Mutex<Option<TcpStream>>>,
-    stopped: Receiver<()>,
+    signals: Receiver<()>,
 }
 
 impl Watcher {
-    /// Returns true as soon as the watching should stop.
-    fn wait(&self, time: Duration) -> bool {
-        self.stopped.recv_timeout(time) == Err(RecvTimeoutError::Disconnected)
+    /// Waits for a signal for at most `time`.
+    fn signal(&self, time: Duration) -> Signal {
+        match self.signals.recv_timeout(time) {
+            Ok(()) => Signal::Check,
+            Err(RecvTimeoutError::Timeout) => Signal::None,
+            Err(RecvTimeoutError::Disconnected) => Signal::Stop,
+        }
     }
 
     /// Watches until something goes wrong.
@@ -206,6 +225,7 @@ impl Watcher {
         handle(Event::Watching);
         let mut new = recent;
         let mut can_idle = true;
+        let mut checked = false;
         loop {
             for arrival in new.iter().filter(|arrival| is_recent(arrival.arrived)) {
                 if let Some(message) = session.message(arrival.uid)?
@@ -214,16 +234,33 @@ impl Watcher {
                     handle(Event::Code(code));
                 }
             }
+            if std::mem::take(&mut checked) {
+                handle(Event::Checked);
+            }
             loop {
-                // Dropping `Running` before the connection was in its slot would go unnoticed.
-                if self.wait(if can_idle { Duration::ZERO } else { POLL }) {
+                let mut signal = self.signal(if can_idle { Duration::ZERO } else { CHECK });
+                let mut idle = Idle::Quiet;
+                if can_idle && signal == Signal::None {
+                    idle = session.idle(CHECK, || {
+                        signal = self.signal(Duration::ZERO);
+                        signal != Signal::None
+                    })?;
+                    can_idle = idle != Idle::Unsupported;
+                }
+                if signal == Signal::Stop {
                     session.logout();
                     return Ok(());
                 }
-                match if can_idle { session.idle(CHECK)? } else { session.poll()? } {
-                    Idle::NewMail => break,
-                    Idle::Quiet => {}
-                    Idle::Unsupported => can_idle = false,
+                if idle == Idle::NewMail {
+                    break;
+                }
+                let now = session.open()?;
+                if now.validity != opened.validity {
+                    return Err(Problem::Unreachable("the server renumbered the inbox".into()));
+                }
+                checked = signal == Signal::Check;
+                if checked || now.next.is_none_or(|next| next > last.saturating_add(1)) {
+                    break;
                 }
             }
             new = session.after(last)?;

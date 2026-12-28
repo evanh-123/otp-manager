@@ -312,6 +312,11 @@ export component AppWindow inherits Window {
     in-out property <string> mail-password;
     in-out property <string> mail-server;
 
+    in property <bool> mail-checking;
+    in property <bool> mail-offline;
+
+    callback refresh-mail;
+    callback dismiss-mail(int);
     callback open-email;
     callback open-link(string);
     callback connect-mailbox;
@@ -349,7 +354,9 @@ export component AppWindow inherits Window {
                 if (root.paste()) { return accept; }
                 return reject;
             }
+            if (event.text == Key.F5 && root.page == Page.codes) { root.refresh-mail(); return accept; }
             if (event.modifiers.control && root.page == Page.codes) {
+                if (event.text == "r") { root.refresh-mail(); return accept; }
                 if (event.text == "f") { root.search-focus-requests += 1; return accept; }
                 if (event.text == "n") { root.open-add(); return accept; }
                 if (event.text == "l") { root.lock(); return accept; }
@@ -440,14 +447,30 @@ export component AppWindow inherits Window {
                 padding-top: 0px;
                 Problem { text: root.mail-problem; }
             }
-            if root.mail-rows.length > 0: VerticalLayout {
+            if root.mailboxes.length > 0: VerticalLayout {
                 padding: 14px;
                 padding-top: 0px;
-                spacing: 8px;
-                Text { text: "From your email"; height: 16px; font-size: 13px; color: Theme.muted; }
+                spacing: 6px;
+                HorizontalLayout {
+                    height: 30px;
+                    Text {
+                        text: root.mail-checking ? "Checking your email…" : root.mail-offline ? "Email is not connected, trying again" : root.mail-rows.length == 0 ? "No new codes in your email" : "From your email";
+                        font-size: 13px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    IconButton {
+                        icon: @image-url("icons/refresh.svg");
+                        label: "Check email now";
+                        size: 30px;
+                        clicked => { root.refresh-mail(); }
+                    }
+                }
                 for row in root.mail-rows: MailCodeRow {
                     entry: row;
                     copy => { root.copy(row.id); }
+                    dismiss => { root.dismiss-mail(row.id); }
                 }
             }
             if root.rows.length > 0: ListView {

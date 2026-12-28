@@ -8,6 +8,7 @@
 //! own list in the window. Its login belongs in `vault::Contents`, so that it is
 //! encrypted too.
 
+pub mod aim;
 pub mod link;
 pub mod phone;
 

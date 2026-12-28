@@ -32,11 +32,18 @@ Add accounts with the + button, in one of three ways:
 
 - **QR code:** take a screenshot of the code and press Ctrl+V, or choose image files.
 - **Webcam:** hold the code up to the camera, which is only on while that tab is open.
+  It says when to move closer, further away or hold steadier.
 - **Setup key:** paste or type the key or otpauth link.
 
 An export from Google Authenticator works in the first two. In its menu, tap
 Transfer codes, then Export codes. Many accounts are split over several QR codes,
 and the app says which ones it still needs. Counter based codes are not supported.
+
+Closing the window keeps the app in the tray, by the clock. Right click the icon to
+see your codes and click one to copy it. Left click opens the window. Quit is in the
+same menu. The app stays unlocked in the tray until you lock it. Windows may hide the
+icon under the ^ arrow; drag it out to keep it in view. On Linux desktops without a
+tray, such as GNOME without the AppIndicator extension, closing the window quits.
 
 Click a code to copy it. In the search box, Enter copies the first match.
 Ctrl+F searches, Ctrl+N adds, Ctrl+L locks and Esc goes back. A copied code is
@@ -50,10 +57,10 @@ Codes depend on the clock, so keep automatic time on.
 |---|---|
 | `src/otp.rs` | Code generation and base32 |
 | `src/vault.rs` | The encrypted file |
-| `src/sources/` | Ways an account gets in. `link.rs` reads otpauth links, `phone.rs` reads QR codes and exports |
+| `src/sources/` | Ways an account gets in. `link.rs` reads otpauth links, `phone.rs` reads QR codes and exports, `aim.rs` helps to hold a code up to the webcam |
 | `src/camera/` | Webcam pictures, for Windows and Linux |
 | `src/main.rs` | Connects the window to the vault |
-| `ui/` | The window. Colours are in `theme.slint` |
+| `ui/` | The window and tray menu. Colours are in `theme.slint` |
 
 A later part has a place in `src/sources/`: `email.rs`, for codes found over
 IMAP. `sources/mod.rs` says more.

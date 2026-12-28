@@ -8,15 +8,16 @@ mod vault;
 use arboard::Clipboard;
 use image::{DynamicImage, RgbImage, RgbaImage, imageops};
 use otp::Algorithm;
+use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
-use sources::{NewAccount, link, phone};
+use sources::{NewAccount, aim, link, phone};
 use std::cell::RefCell;
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vault::{OpenError, Vault};
 use zeroize::Zeroizing;
 
@@ -26,8 +27,13 @@ const MIN_PASSWORD: usize = 4;
 const COPIED_LABEL: Duration = Duration::from_millis(1500);
 const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(30);
 
+/// A second copy leaves this file in the data folder to ask the first to show itself.
+const SHOW_FILE: &str = "show";
+
 struct App {
     window: slint::Weak<AppWindow>,
+    tray: slint::Weak<Tray>,
+    tray_rows: Rc<VecModel<TrayRow>>,
     path: PathBuf,
     /// `Some` while unlocked.
     vault: Option<Vault>,
@@ -44,6 +50,7 @@ struct App {
     tick: Timer,
     copied_timer: Timer,
     clipboard_timer: Timer,
+    _show_timer: Timer,
 }
 
 thread_local! {
@@ -64,47 +71,133 @@ fn with_app(work: impl FnOnce(&mut App, &AppWindow)) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    let window = AppWindow::new()?;
-    // Held until the end: two running copies would overwrite each other's saves.
-    let _lock = match prepare_folder() {
-        Ok((folder, lock)) => {
-            let path = folder.join("vault.otp");
-            window.set_page(if path.exists() { Page::Unlock } else { Page::Create });
-            start(&window, path);
-            Some(lock)
-        }
-        Err(reason) => {
-            window.set_blocked_reason(reason.into());
+    let (folder, _lock) = match prepare_folder() {
+        // The lock is held until the end: two running copies would overwrite each
+        // other's saves.
+        Ok(ready) => ready,
+        Err(Blocked::Open(folder)) if show_other_copy(&folder) => return Ok(()),
+        Err(blocked) => {
+            let window = AppWindow::new()?;
+            window.set_blocked_reason(match blocked {
+                Blocked::Open(_) => "OTP Manager is already open.".into(),
+                Blocked::Folder(reason) => reason.into(),
+            });
             window.set_page(Page::Blocked);
-            None
+            return window.run();
         }
     };
-    window.run()
+    let window = AppWindow::new()?;
+    let path = folder.join("vault.otp");
+    window.set_page(if path.exists() { Page::Unlock } else { Page::Create });
+    let tray = Tray::new()?;
+    start(&window, &tray, path);
+
+    // Without a place for the icon, closing the window ends the app as usual.
+    if tray_available() {
+        tray.show()?;
+        window.window().on_close_requested(|| {
+            with_app(App::closed);
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+    window.show()?;
+    slint::run_event_loop()
 }
 
-fn prepare_folder() -> Result<(PathBuf, File), String> {
+enum Blocked {
+    /// Another copy is using this folder.
+    Open(PathBuf),
+    Folder(String),
+}
+
+fn prepare_folder() -> Result<(PathBuf, File), Blocked> {
     let folder = match std::env::var_os("OTP_MANAGER_DIR") {
         Some(folder) => PathBuf::from(folder),
         None => directories::ProjectDirs::from("", "", "otp-manager")
-            .ok_or("Your user folder could not be found.")?
+            .ok_or_else(|| Blocked::Folder("Your user folder could not be found.".into()))?
             .data_dir()
             .to_path_buf(),
     };
-    let failed = |e: std::io::Error| format!("The folder {} cannot be used: {e}", folder.display());
+    let failed = |e: std::io::Error| Blocked::Folder(format!("The folder {} cannot be used: {e}", folder.display()));
     fs::create_dir_all(&folder).map_err(failed)?;
     let lock = File::options().write(true).create(true).truncate(false).open(folder.join("lock")).map_err(failed)?;
     match lock.try_lock() {
         Ok(()) => Ok((folder, lock)),
-        Err(fs::TryLockError::WouldBlock) => Err("OTP Manager is already open.".into()),
+        Err(fs::TryLockError::WouldBlock) => Err(Blocked::Open(folder)),
         Err(fs::TryLockError::Error(e)) => Err(failed(e)),
     }
 }
 
-fn start(window: &AppWindow, path: PathBuf) {
+/// Asks the copy that is already running to show its window. Returns whether it did.
+fn show_other_copy(folder: &Path) -> bool {
+    // Windows only lets the program someone just started put a window in front,
+    // so pass that right on.
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let file = folder.join(SHOW_FILE);
+    if fs::write(&file, "").is_err() {
+        return false;
+    }
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        if !file.exists() {
+            return true;
+        }
+    }
+    let _ = fs::remove_file(&file);
+    false
+}
+
+/// Some Linux desktops, such as GNOME without an extension, have no tray.
+#[cfg(target_os = "linux")]
+fn tray_available() -> bool {
+    zbus::blocking::Connection::session()
+        .and_then(|bus| {
+            Ok(zbus::blocking::fdo::DBusProxy::new(&bus)?
+                .name_has_owner("org.kde.StatusNotifierWatcher".try_into()?)?)
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tray_available() -> bool {
+    true
+}
+
+/// Windows would replace an open menu under the pointer, so changes wait for it to close.
+#[cfg(windows)]
+fn tray_menu_open() -> bool {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{GUI_INMENUMODE, GUITHREADINFO, GetGUIThreadInfo};
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) }.is_ok() && info.flags.contains(GUI_INMENUMODE)
+}
+
+#[cfg(not(windows))]
+fn tray_menu_open() -> bool {
+    false
+}
+
+fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
+    let show_file = path.with_file_name(SHOW_FILE);
+    let _ = fs::remove_file(&show_file);
+    let show_timer = Timer::default();
+    show_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+        if fs::remove_file(&show_file).is_ok() {
+            with_app(App::open_window);
+        }
+    });
+    let tray_rows = Rc::new(VecModel::default());
+    tray.set_rows(ModelRc::from(tray_rows.clone()));
     let rows = Rc::new(VecModel::default());
     window.set_rows(ModelRc::from(rows.clone()));
     let app = App {
         window: window.as_weak(),
+        tray: tray.as_weak(),
+        tray_rows,
         path,
         vault: None,
         rows,
@@ -117,8 +210,24 @@ fn start(window: &AppWindow, path: PathBuf) {
         tick: Timer::default(),
         copied_timer: Timer::default(),
         clipboard_timer: Timer::default(),
+        _show_timer: show_timer,
     };
     APP.set(Some(app));
+
+    tray.on_open(|| with_app(App::open_window));
+    tray.on_copy(|id| {
+        with_app(|app, window| {
+            app.copy(window, id);
+            // The reason shows in the window.
+            if !window.get_error().is_empty() {
+                app.open_window(window);
+            }
+        })
+    });
+    tray.on_lock(|| with_app(App::lock));
+    tray.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
 
     window.on_submit_password(|first, second| with_app(|app, window| app.submit_password(window, &first, &second)));
     window.on_lock(|| with_app(App::lock));
@@ -168,6 +277,43 @@ fn start(window: &AppWindow, path: PathBuf) {
 }
 
 impl App {
+    /// Shows the window, or brings it to the front.
+    fn open_window(&mut self, window: &AppWindow) {
+        self.refresh_rows();
+        let _ = window.show();
+        window.window().set_minimized(false);
+        // A window that was hidden only exists a moment later.
+        let window = window.as_weak();
+        Timer::single_shot(Duration::from_millis(50), move || {
+            if let Some(window) = window.upgrade() {
+                window.window().with_winit_window(|window| window.focus_window());
+            }
+        });
+    }
+
+    /// The window was closed, and the app stays in the tray. This also turns the
+    /// webcam off.
+    fn closed(&mut self, window: &AppWindow) {
+        if matches!(window.get_page(), Page::Add | Page::Edit) {
+            self.finish(window, Ok(()));
+        }
+    }
+
+    /// Updates the tray menu when a code or an account has changed.
+    fn show_tray(&self) {
+        let Some(tray) = self.tray.upgrade() else { return };
+        if tray_menu_open() {
+            return;
+        }
+        let now = unix_time().as_secs();
+        let accounts = self.vault.as_ref().map(|vault| vault.accounts()).unwrap_or_default();
+        let rows: Vec<_> = accounts.iter().map(|a| TrayRow { id: a.id, text: tray_text(a, now) }).collect();
+        tray.set_unlocked(self.vault.is_some());
+        if !self.tray_rows.iter().eq(rows.iter().cloned()) {
+            self.tray_rows.set_vec(rows);
+        }
+    }
+
     /// The password hash takes a noticeable moment by design, so it runs on its
     /// own thread and the window stays responsive.
     fn submit_password(&mut self, window: &AppWindow, first: &str, second: &str) {
@@ -218,6 +364,7 @@ impl App {
         self.clear_import(window);
         self.tick.stop();
         self.rows.set_vec(vec![]);
+        self.show_tray();
         clear_draft(window);
         window.set_query("".into());
         window.set_page(Page::Unlock);
@@ -231,6 +378,7 @@ impl App {
                 self.clear_import(window);
                 window.set_page(Page::Codes);
                 self.show_rows(window);
+                self.show_tray();
             }
             Err(problem) => window.set_error(problem.into()),
         }
@@ -272,7 +420,9 @@ impl App {
         let wait = 1000 - unix_time().subsec_millis() + 5;
         self.tick.start(TimerMode::SingleShot, Duration::from_millis(wait.into()), || {
             with_app(|app, window| {
+                app.show_tray();
                 match window.get_page() {
+                    _ if !window.window().is_visible() => {}
                     Page::Codes => app.refresh_rows(),
                     Page::Add => refresh_draft_code(window),
                     _ => {}
@@ -340,6 +490,9 @@ impl App {
         // Pictures are skipped while the window still has one to draw.
         let drawing = Arc::new(AtomicBool::new(false));
         let mut last_codes = Vec::new();
+        let mut guide = aim::Guide::default();
+        let mut last_aim = None;
+        show_aim(window, aim::Aim::NOTHING);
         let on_window = move |work: Box<dyn FnOnce(&mut App, &AppWindow) + Send>| {
             let _ = slint::invoke_from_event_loop(move || {
                 with_app(|app, window| {
@@ -371,7 +524,12 @@ impl App {
                         });
                     });
                 }
-                let codes = phone::find_codes_once(DynamicImage::from(picture).into_luma8());
+                let grey = DynamicImage::from(picture).into_luma8();
+                let codes = phone::find_codes_once(grey.clone());
+                let aim = guide.next(grey, !codes.is_empty(), Instant::now());
+                if last_aim.replace(aim) != Some(aim) {
+                    on_window(Box::new(move |_, window| show_aim(window, aim)));
+                }
                 if !codes.is_empty() && codes != last_codes {
                     last_codes = codes.clone();
                     on_window(Box::new(move |app, window| app.add_codes(window, vec![(String::new(), Ok(codes))])));
@@ -592,6 +750,21 @@ fn preview(picture: &RgbImage) -> SharedPixelBuffer<slint::Rgb8Pixel> {
     SharedPixelBuffer::clone_from_slice(small.as_raw(), width, height)
 }
 
+fn show_aim(window: &AppWindow, aim: aim::Aim) {
+    window.set_camera_hint(match aim.advice {
+        aim::Advice::Search => Hint::Search,
+        aim::Advice::Closer => Hint::Closer,
+        aim::Advice::Back => Hint::Back,
+        aim::Advice::Steadier => Hint::Steadier,
+        aim::Advice::Still => Hint::Still,
+        aim::Advice::Stuck => Hint::Stuck,
+        aim::Advice::Found => Hint::Found,
+    });
+    window.set_code_size(aim.size);
+    window.set_good_from(aim.good.0);
+    window.set_good_to(aim.good.1);
+}
+
 fn missing_text(size: usize, missing: &[usize]) -> String {
     let numbers: Vec<_> = missing.iter().map(usize::to_string).collect();
     match numbers.as_slice() {
@@ -614,6 +787,23 @@ fn row(account: &vault::Account, now: u64, copied: Option<i32>) -> Row {
         seconds: seconds as i32,
         left: seconds as f32 / period as f32,
         copied: copied == Some(account.id),
+    }
+}
+
+/// An account and its code as one line of the tray menu.
+fn tray_text(account: &vault::Account, now: u64) -> SharedString {
+    let name = match (account.issuer.as_str(), account.name.as_str()) {
+        ("", name) => name.to_string(),
+        (issuer, "") => issuer.to_string(),
+        (issuer, name) => format!("{issuer} ({name})"),
+    };
+    let code = spaced(&account.code(now));
+    // In a menu these characters underline the next letter, unless doubled. After a
+    // tab, Windows lines the codes up on the right.
+    if cfg!(windows) {
+        slint::format!("{}\t{code}", name.replace('\t', " ").replace('&', "&&"))
+    } else {
+        slint::format!("{}    {code}", name.replace('_', "__"))
     }
 }
 

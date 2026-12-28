@@ -1,0 +1,49 @@
+export struct TrayRow {
+    id: int,
+    text: string,
+}
+
+// The icon by the clock. Windows and Linux draw its menu, not Slint.
+export component Tray inherits SystemTrayIcon {
+    icon: @image-url("icons/app.svg");
+    title: "OTP Manager";
+    tooltip: "OTP Manager";
+
+    in property <[TrayRow]> rows;
+    in property <bool> unlocked;
+
+    callback open;
+    callback copy(int);
+    callback lock;
+    callback quit;
+
+    clicked => { root.open(); }
+
+    Menu {
+        for row in root.rows: MenuItem {
+            title: row.text;
+            activated => { root.copy(row.id); }
+        }
+        if !root.unlocked: MenuItem {
+            title: "Unlock to see your codes";
+            activated => { root.open(); }
+        }
+        if root.unlocked && root.rows.length == 0: MenuItem {
+            title: "No accounts yet";
+            enabled: false;
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Open OTP Manager";
+            activated => { root.open(); }
+        }
+        if root.unlocked: MenuItem {
+            title: "Lock";
+            activated => { root.lock(); }
+        }
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit(); }
+        }
+    }
+}

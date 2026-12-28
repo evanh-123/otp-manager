@@ -1,0 +1,87 @@
+import { Theme } from "theme.slint";
+
+// How to hold a QR code better, in the order someone usually meets them.
+export enum Hint { search, closer, back, steadier, still, stuck, found }
+
+// Drawn over the webcam picture, so its colours do not follow the theme.
+export component Guide {
+    in property <Hint> hint;
+    // Whether an export still needs more QR codes.
+    in property <bool> more;
+    property <color> tone: hint == Hint.found ? #5cc8b0 : hint == Hint.search ? #eef3f4 : #ffc36b;
+
+    Rectangle {
+        height: parent.height - 24px;
+        width: self.height;
+        y: 12px;
+        border-radius: 16px;
+        border-width: hint == Hint.found ? 4px : 2px;
+        border-color: tone;
+    }
+    Rectangle {
+        y: parent.height - self.height - 20px;
+        width: words.preferred-width + 24px;
+        height: 28px;
+        border-radius: 14px;
+        background: hint == Hint.found ? #5cc8b0 : #0c151be0;
+        words := Text {
+            text: hint == Hint.found ? (more ? "Detected. Now show the next one" : "Detected")
+                : hint == Hint.closer ? "Hold it closer"
+                : hint == Hint.back ? "Move it back a little"
+                : hint == Hint.steadier ? "Hold it steadier"
+                : hint == Hint.still ? "Good, now hold it still"
+                : hint == Hint.stuck ? "Still blurry. Move it back or dim the screen"
+                : "Point the QR code at the camera";
+            font-size: 13px;
+            font-weight: 600;
+            color: hint == Hint.found ? #10201f : tone;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+}
+
+// Where the code is between too far and too close.
+export component Distance {
+    in property <bool> visible-code;
+    // All from 0, far away, to 1, as tall as the picture.
+    in property <float> size;
+    in property <float> good-from;
+    in property <float> good-to;
+    property <bool> good: size >= good-from && size <= good-to;
+    height: 34px;
+
+    bar := Rectangle {
+        y: 4px;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.line;
+        Rectangle {
+            x: parent.width * good-from;
+            width: parent.width * (good-to - good-from);
+            border-radius: 4px;
+            background: Theme.accent;
+            opacity: visible-code && good ? 1 : 0.45;
+        }
+    }
+    if visible-code: Rectangle {
+        x: (parent.width - self.width) * clamp(size, 0, 1);
+        y: 0px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: 4px;
+        border-color: good ? Theme.accent : Theme.warning;
+        background: Theme.surface;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+    Text { x: 0px; y: 18px; text: "Too far"; font-size: 12px; color: Theme.muted; }
+    Text {
+        x: parent.width * (good-from + good-to) / 2 - self.width / 2;
+        y: 18px;
+        text: "Good";
+        font-size: 12px;
+        color: Theme.muted;
+    }
+    Text { x: parent.width - self.width; y: 18px; text: "Too close"; font-size: 12px; color: Theme.muted; }
+}

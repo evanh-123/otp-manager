@@ -10,7 +10,8 @@ Studio C++ build tools it offers. Then, in this folder:
 
     cargo build --release
 
-The app is `target\release\otp-manager.exe`. It needs no installer.
+The app is `target\release\otp-manager.exe`. It needs no installer. The N editions
+of Windows need Microsoft's free Media Feature Pack first, for the webcam.
 
 **Linux.** Install Rust the same way, a C compiler and the fontconfig headers
 (`sudo apt install build-essential pkg-config libfontconfig1-dev` on Debian and
@@ -27,6 +28,16 @@ Wayland.
 
 ## Use
 
+Add accounts with the + button, in one of three ways:
+
+- **QR code:** take a screenshot of the code and press Ctrl+V, or choose image files.
+- **Webcam:** hold the code up to the camera, which is only on while that tab is open.
+- **Setup key:** paste or type the key or otpauth link.
+
+An export from Google Authenticator works in the first two. In its menu, tap
+Transfer codes, then Export codes. Many accounts are split over several QR codes,
+and the app says which ones it still needs. Counter based codes are not supported.
+
 Click a code to copy it. In the search box, Enter copies the first match.
 Ctrl+F searches, Ctrl+N adds, Ctrl+L locks and Esc goes back. A copied code is
 cleared from the clipboard after 30 seconds if it is still there.
@@ -39,13 +50,16 @@ Codes depend on the clock, so keep automatic time on.
 |---|---|
 | `src/otp.rs` | Code generation and base32 |
 | `src/vault.rs` | The encrypted file |
-| `src/sources/` | Ways an account gets in. `link.rs` reads otpauth links |
+| `src/sources/` | Ways an account gets in. `link.rs` reads otpauth links, `phone.rs` reads QR codes and exports |
+| `src/camera/` | Webcam pictures, for Windows and Linux |
 | `src/main.rs` | Connects the window to the vault |
 | `ui/` | The window. Colours are in `theme.slint` |
 
-Two later parts have a place in `src/sources/`: `phone.rs` for importing from a
-phone and `email.rs` for codes found over IMAP. `sources/mod.rs` says what each
-one should hand back.
+A later part has a place in `src/sources/`: `email.rs`, for codes found over
+IMAP. `sources/mod.rs` says more.
+
+To try the webcam tab without a webcam, set `OTP_MANAGER_FAKE_CAMERA` to a folder
+of images and use a debug build (`cargo run`).
 
 ## Storage and security
 

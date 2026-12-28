@@ -68,6 +68,25 @@ pub fn decode_secret(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     Some(out)
 }
 
+/// The opposite of `decode_secret`, without padding.
+pub fn encode_secret(bytes: &[u8]) -> Zeroizing<String> {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = Zeroizing::new(String::with_capacity(bytes.len().div_ceil(5) * 8));
+    let (mut buffer, mut bits) = (0u32, 0);
+    for byte in bytes {
+        buffer = (buffer << 8 | u32::from(*byte)) & 0xfff;
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(ALPHABET[(buffer >> bits & 31) as usize].into());
+        }
+    }
+    if bits > 0 {
+        out.push(ALPHABET[(buffer << (5 - bits) & 31) as usize].into());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +131,12 @@ mod tests {
         for (text, bytes) in [("MY======", "f"), ("MZXQ====", "fo"), ("MZXW6===", "foo"), ("mzxw 6ytb-oi", "foobar")] {
             assert_eq!(decode_secret(&normalise_secret(text)).unwrap().as_slice(), bytes.as_bytes());
         }
+        for length in 0..=20 {
+            let bytes: Vec<u8> = (0..length).map(|i| 255 - i * 11).collect();
+            let text = encode_secret(&bytes);
+            assert_eq!(decode_secret(&text).map(|b| b.to_vec()).unwrap_or_default(), bytes, "{length} bytes");
+        }
+        assert_eq!(encode_secret(b"foobar").as_str(), "MZXW6YTBOI");
         for bad in ["", "MZXW1", "M", "MZX", "hello!"] {
             assert!(decode_secret(&normalise_secret(bad)).is_none(), "{bad}");
         }

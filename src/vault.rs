@@ -101,11 +101,22 @@ impl Vault {
         &self.contents.accounts
     }
 
-    pub fn add(&mut self, new: NewAccount) -> Result<i32, String> {
-        new.check()?;
-        let id = self.accounts().iter().map(|a| a.id).max().unwrap_or(0) + 1;
+    /// Whether an account that gives the same codes is saved already.
+    pub fn has(&self, new: &NewAccount) -> bool {
+        self.accounts().iter().any(|saved| {
+            (saved.algorithm, saved.digits, saved.period) == (new.algorithm, new.digits, new.period)
+                && decode_secret(&saved.secret) == decode_secret(&new.secret)
+        })
+    }
+
+    /// Adds all of the accounts in one save, or none of them.
+    pub fn add(&mut self, new: Vec<NewAccount>) -> Result<(), String> {
+        for account in &new {
+            account.check()?;
+        }
+        let next_id = self.accounts().iter().map(|a| a.id).max().unwrap_or(0) + 1;
         self.change(|contents| {
-            contents.accounts.push(Account {
+            contents.accounts.extend(new.into_iter().zip(next_id..).map(|(new, id)| Account {
                 id,
                 issuer: new.issuer,
                 name: new.name,
@@ -113,9 +124,8 @@ impl Vault {
                 algorithm: new.algorithm,
                 digits: new.digits,
                 period: new.period,
-            })
-        })?;
-        Ok(id)
+            }))
+        })
     }
 
     pub fn rename(&mut self, id: i32, issuer: &str, name: &str) -> Result<(), String> {
@@ -212,8 +222,9 @@ mod tests {
         let dir = Dir::new("reopen");
         let path = dir.0.join("vault.otp");
         let mut vault = Vault::create(&path, "correct horse").unwrap();
-        let zed = vault.add(sample("Zed")).unwrap();
-        let acme = vault.add(sample("acme")).unwrap();
+        vault.add(vec![sample("Zed"), sample("acme")]).unwrap();
+        let (acme, zed) = (vault.accounts()[0].id, vault.accounts()[1].id);
+        assert_ne!(acme, zed);
         vault.rename(zed, "Zed Two", "sam").unwrap();
         assert!(Vault::create(&path, "other").is_err());
 
@@ -230,7 +241,7 @@ mod tests {
         let dir = Dir::new("tamper");
         let path = dir.0.join("vault.otp");
         let mut vault = Vault::create(&path, "correct horse").unwrap();
-        vault.add(sample("Acme")).unwrap();
+        vault.add(vec![sample("Acme")]).unwrap();
         let good = fs::read(&path).unwrap();
         for plain in ["Acme", "GEZDGNBV", "12345678", "secret"] {
             assert!(!good.windows(plain.len()).any(|w| w == plain.as_bytes()), "{plain} is readable");

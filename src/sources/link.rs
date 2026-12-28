@@ -15,7 +15,7 @@ pub fn parse(text: &str) -> Result<NewAccount, String> {
     let bad = || "That otpauth link is not complete.".to_string();
     let (scheme, rest) = text.trim().split_once("://").ok_or_else(bad)?;
     if scheme.eq_ignore_ascii_case("otpauth-migration") {
-        return Err("That is a Google Authenticator export. Importing from a phone is not in this version yet.".into());
+        return Err("That is a whole Google Authenticator export, not one account.".into());
     }
     if !scheme.eq_ignore_ascii_case("otpauth") {
         return Err(bad());

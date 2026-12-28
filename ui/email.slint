@@ -1,0 +1,289 @@
+import { Theme } from "theme.slint";
+import { Button, ButtonKind, Choice, Field } from "widgets.slint";
+
+export struct MailboxRow {
+    id: int,
+    address: string,
+    status: string,
+    problem: bool,
+}
+
+// A code that came in an email.
+export struct MailRow {
+    id: int,
+    service: string,
+    sender: string,
+    code: string,
+    age: string,
+    copied: bool,
+}
+
+export enum Provider { gmail, yahoo, icloud, other }
+
+export component MailCodeRow {
+    in property <MailRow> entry;
+    callback copy;
+    height: 84px;
+
+    focus := FocusScope {
+        accessible-role: button;
+        accessible-label: "Copy code from " + entry.service;
+        accessible-value: entry.code;
+        accessible-action-default => { root.copy(); }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.copy(); return accept; }
+            reject
+        }
+        Rectangle {
+            border-radius: Theme.radius;
+            background: touch.has-hover ? Theme.hover : Theme.surface;
+            border-width: focus.has-focus ? 2px : 1px;
+            border-color: Theme.accent;
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.copy(); }
+            }
+            HorizontalLayout {
+                x: 16px;
+                y: 11px;
+                width: parent.width - 32px;
+                height: 18px;
+                spacing: 7px;
+                Text {
+                    text: entry.service;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    max-width: 170px;
+                }
+                Text {
+                    text: entry.sender;
+                    font-size: 13px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+            Text {
+                x: 16px;
+                y: 36px;
+                text: entry.code;
+                font-size: 28px;
+                color: Theme.text;
+            }
+            Text {
+                x: parent.width - self.width - 16px;
+                y: 49px;
+                text: entry.copied ? "Copied" : entry.age;
+                font-size: 13px;
+                font-weight: entry.copied ? 600 : 400;
+                color: entry.copied ? Theme.accent : Theme.muted;
+            }
+        }
+    }
+}
+
+component Step {
+    in property <int> number;
+    in property <string> title;
+    in property <string> text;
+    in property <string> action;
+    in property <string> link;
+    callback open(string);
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: 13px;
+                background: Theme.accent;
+                Text { text: root.number; font-weight: 600; font-size: 13px; color: Theme.on-accent; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            Text { text: root.title; font-size: 15px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+            if root.text != "": Text { text: root.text; color: Theme.muted; wrap: word-wrap; }
+            if root.action != "": Button {
+                text: root.action;
+                kind: ButtonKind.plain;
+                clicked => { root.open(root.link); }
+            }
+        }
+    }
+}
+
+export component MailboxList {
+    in property <[MailboxRow]> mailboxes;
+    in-out property <int> removing: -1;
+    callback remove(int);
+    callback add;
+
+    Flickable {
+        content-height: max(self.height, list.preferred-height);
+        list := VerticalLayout {
+            alignment: start;
+            spacing: 12px;
+            Text {
+                text: "New codes show above your other codes, and in the tray menu, for 15 minutes.";
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+            for mailbox in root.mailboxes: Rectangle {
+                border-radius: Theme.radius;
+                background: Theme.surface;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 6px;
+                    Text { text: mailbox.address; font-weight: 600; color: Theme.text; overflow: elide; }
+                    Text {
+                        text: mailbox.status;
+                        font-size: 13px;
+                        color: mailbox.problem ? Theme.warning : Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    if root.removing != mailbox.id: Button {
+                        text: "Remove";
+                        kind: ButtonKind.plain;
+                        clicked => { root.removing = mailbox.id; }
+                    }
+                    if root.removing == mailbox.id: Text {
+                        text: "Remove it from this app? Your email itself is not touched. Delete the app password at your email provider too.";
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    if root.removing == mailbox.id: HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "Keep it"; kind: ButtonKind.plain; horizontal-stretch: 1; clicked => { root.removing = -1; } }
+                        Button { text: "Remove"; kind: ButtonKind.danger; horizontal-stretch: 1; clicked => { root.removing = -1; root.remove(mailbox.id); } }
+                    }
+                }
+            }
+            Button { text: "Connect another email"; kind: ButtonKind.plain; clicked => { root.add(); } }
+        }
+    }
+}
+
+export component EmailSetup {
+    in-out property <Provider> provider;
+    in-out property <string> address;
+    in-out property <string> password;
+    in-out property <string> server;
+    in-out property <string> error;
+    in property <bool> busy;
+    callback open(string);
+    callback connect;
+    property <bool> gmail: provider == Provider.gmail;
+    property <bool> other: provider == Provider.other;
+    function go() { if (!root.busy) { root.connect(); } }
+
+    VerticalLayout {
+        spacing: 14px;
+        Choice {
+            options: ["Gmail", "Yahoo", "iCloud", "Other"];
+            selected: root.provider == Provider.gmail ? 0 : root.provider == Provider.yahoo ? 1 : root.provider == Provider.icloud ? 2 : 3;
+            chosen(index) => {
+                if (!root.busy) {
+                    root.provider = index == 0 ? Provider.gmail : index == 1 ? Provider.yahoo : index == 2 ? Provider.icloud : Provider.other;
+                    root.error = "";
+                }
+            }
+        }
+        Flickable {
+            content-height: max(self.height, form.preferred-height);
+            form := VerticalLayout {
+                alignment: start;
+                spacing: 18px;
+                Text {
+                    text: root.other ? "Codes that arrive by email will show up in this app."
+                        : "Codes that arrive by email will show up in this app. It needs its own password for that, not your normal one. This takes about two minutes.";
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                if root.gmail: Step {
+                    number: 1;
+                    title: "Turn on 2-Step Verification";
+                    text: "Google asks for this first. Skip it if yours is on already.";
+                    action: "Open 2-Step Verification";
+                    link: "https://myaccount.google.com/signinoptions/two-step-verification";
+                    open(link) => { root.open(link); }
+                }
+                if root.gmail: Step {
+                    number: 2;
+                    title: "Make an app password";
+                    text: "Type OTP Manager as the name and press Create. Google shows 16 letters. Copy them, because it only shows them once.";
+                    action: "Open app passwords";
+                    link: "https://myaccount.google.com/apppasswords";
+                    open(link) => { root.open(link); }
+                }
+                if root.provider == Provider.yahoo: Step {
+                    number: 1;
+                    title: "Make an app password";
+                    text: "Under External connections, press Create app password. Name it OTP Manager, press Generate password and copy what it shows.";
+                    action: "Open Yahoo security";
+                    link: "https://login.yahoo.com/account/security";
+                    open(link) => { root.open(link); }
+                }
+                if root.provider == Provider.icloud: Step {
+                    number: 1;
+                    title: "Make an app-specific password";
+                    text: "Sign in, then choose Sign-In and Security and App-Specific Passwords. Make one named OTP Manager and copy it.";
+                    action: "Open Apple Account";
+                    link: "https://account.apple.com";
+                    open(link) => { root.open(link); }
+                }
+                if root.other: Step {
+                    number: 1;
+                    title: "Look up your provider's IMAP server";
+                    text: "Search for your provider's name and “IMAP settings”. Many also want an app password. Outlook and Hotmail do not work here yet, because Microsoft needs a different kind of sign-in.";
+                }
+                Step { number: root.gmail ? 3 : 2; title: root.other ? "Fill this in" : "Paste it here"; }
+                VerticalLayout {
+                    spacing: 12px;
+                    Field {
+                        label: "Email address";
+                        text <=> root.address;
+                        enabled: !root.busy;
+                        edited => { root.error = ""; }
+                        accepted => { root.go(); }
+                    }
+                    Field {
+                        label: root.other ? "Password or app password" : root.provider == Provider.icloud ? "App-specific password" : "App password";
+                        password: true;
+                        text <=> root.password;
+                        enabled: !root.busy;
+                        edited => { root.error = ""; }
+                        accepted => { root.go(); }
+                    }
+                    if root.other: Field {
+                        label: "IMAP server";
+                        placeholder: "imap.example.com";
+                        text <=> root.server;
+                        enabled: !root.busy;
+                        edited => { root.error = ""; }
+                        accepted => { root.go(); }
+                    }
+                }
+                Text {
+                    text: "The app only reads new email. It never sends, changes or deletes any. This password can open your whole mailbox, so do not use it anywhere else. It is stored encrypted with your codes, and you can delete it at your email provider at any time.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if root.error != "": Text { text: root.error; font-size: 13px; color: Theme.warning; wrap: word-wrap; }
+        Button {
+            text: root.busy ? "Connecting…" : "Connect";
+            enabled: !root.busy;
+            clicked => { root.go(); }
+        }
+    }
+}

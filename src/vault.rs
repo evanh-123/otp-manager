@@ -4,6 +4,7 @@
 //! then XChaCha20-Poly1305 ciphertext of the JSON `Contents`. Everything before
 //! the ciphertext is authenticated with it. Each save uses a new random nonce.
 
+use crate::email::Mailbox;
 use crate::otp::{Algorithm, decode_secret, totp};
 use crate::sources::NewAccount;
 use argon2::Argon2;
@@ -26,6 +27,9 @@ const MAX_COST: [u32; 3] = [1024 * 1024, 20, 16];
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Contents {
     pub accounts: Vec<Account>,
+    /// Missing in vaults from before the app could read email.
+    #[serde(default)]
+    pub mailboxes: Vec<Mailbox>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -141,6 +145,23 @@ impl Vault {
         self.change(|contents| contents.accounts.retain(|a| a.id != id))
     }
 
+    pub fn mailboxes(&self) -> &[Mailbox] {
+        &self.contents.mailboxes
+    }
+
+    /// Saves a mailbox under a new id. The same address again replaces the old one.
+    pub fn add_mailbox(&mut self, mailbox: Mailbox) -> Result<(), String> {
+        let id = self.mailboxes().iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        self.change(|contents| {
+            contents.mailboxes.retain(|m| !m.address.eq_ignore_ascii_case(&mailbox.address));
+            contents.mailboxes.push(Mailbox { id, ..mailbox });
+        })
+    }
+
+    pub fn remove_mailbox(&mut self, id: i32) -> Result<(), String> {
+        self.change(|contents| contents.mailboxes.retain(|m| m.id != id))
+    }
+
     /// Saves first and only then changes what is in memory, so that a failed
     /// save never leaves the window showing something the file does not have.
     fn change(&mut self, edit: impl FnOnce(&mut Contents)) -> Result<(), String> {
@@ -233,6 +254,21 @@ mod tests {
         assert_eq!(names, [("acme", "jo"), ("Zed Two", "sam")]);
         assert_eq!(vault.accounts()[0].code(59), "287082");
         vault.delete(acme).unwrap();
+        let mailbox = |password: &str| Mailbox {
+            id: 0,
+            address: "sam@example.com".into(),
+            server: "imap.example.com".into(),
+            port: 993,
+            password: Zeroizing::new(password.into()),
+        };
+        vault.add_mailbox(mailbox("old")).unwrap();
+        vault.add_mailbox(mailbox("new")).unwrap();
+        let reopened = Vault::open(&path, "correct horse").unwrap();
+        assert_eq!(reopened.mailboxes().iter().map(|m| m.password.as_str()).collect::<Vec<_>>(), ["new"]);
+        vault.remove_mailbox(reopened.mailboxes()[0].id).unwrap();
+        assert!(vault.mailboxes().is_empty());
+        let old: Contents = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();
+        assert!(old.mailboxes.is_empty());
         assert_eq!(Vault::open(&path, "correct horse").unwrap().accounts().len(), 1);
     }
 

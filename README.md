@@ -1,7 +1,8 @@
 # OTP Manager
 
 A light desktop app for RFC 6238 time based codes. Written in Rust with Slint,
-drawn by the CPU, with no browser engine and no network access.
+drawn by the CPU, with no browser engine. It only goes online to read email for
+codes, and only if you connect a mailbox.
 
 ## Build
 
@@ -13,10 +14,10 @@ Studio C++ build tools it offers. Then, in this folder:
 The app is `target\release\otp-manager.exe`. It needs no installer. The N editions
 of Windows need Microsoft's free Media Feature Pack first, for the webcam.
 
-**Linux.** Install Rust the same way, a C compiler and the fontconfig headers
-(`sudo apt install build-essential pkg-config libfontconfig1-dev` on Debian and
-Ubuntu). The same command gives `target/release/otp-manager`. It runs on X11 and
-Wayland.
+**Linux.** Install Rust the same way, a C compiler, and the fontconfig and OpenSSL
+headers (`sudo apt install build-essential pkg-config libfontconfig1-dev libssl-dev`
+on Debian and Ubuntu). The same command gives `target/release/otp-manager`. It runs
+on X11 and Wayland.
 
 **Windows from Linux.** This is how the supplied .exe was made:
 
@@ -24,7 +25,7 @@ Wayland.
     rustup target add x86_64-pc-windows-gnu
     cargo build --release --target x86_64-pc-windows-gnu
 
-`cargo test` runs the RFC 6238 vectors, link parsing and vault tests.
+`cargo test` runs the RFC 6238 vectors, link parsing, vault and email code tests.
 
 ## Use
 
@@ -49,6 +50,20 @@ Click a code to copy it. In the search box, Enter copies the first match.
 Ctrl+F searches, Ctrl+N adds, Ctrl+L locks and Esc goes back. A copied code is
 cleared from the clipboard after 30 seconds if it is still there.
 
+## Codes from email
+
+The envelope button connects a mailbox over IMAP and shows the steps for it. Gmail,
+Yahoo and iCloud need an app password. IMAP itself is always on in Gmail. Outlook and
+Hotmail do not work, because Microsoft only accepts its own OAuth sign-in.
+
+While the app is unlocked, including in the tray, it waits for new email and looks for
+a one time code in it. Codes show for 15 minutes. Only the inbox is read, so codes in
+spam or moved by a filter are missed. Nothing in the mailbox is changed, and email
+stays marked as unread. Finding a code is a judgement by the words around it, so it
+can miss one or pick a wrong number.
+
+## Clock
+
 Codes depend on the clock, so keep automatic time on.
 
 ## Where things are
@@ -58,19 +73,17 @@ Codes depend on the clock, so keep automatic time on.
 | `src/otp.rs` | Code generation and base32 |
 | `src/vault.rs` | The encrypted file |
 | `src/sources/` | Ways an account gets in. `link.rs` reads otpauth links, `phone.rs` reads QR codes and exports, `aim.rs` helps to hold a code up to the webcam |
+| `src/email/` | Reads mailboxes. `imap.rs` talks to the server, `code.rs` finds the code in a message |
 | `src/camera/` | Webcam pictures, for Windows and Linux |
 | `src/main.rs` | Connects the window to the vault |
 | `ui/` | The window and tray menu. Colours are in `theme.slint` |
-
-A later part has a place in `src/sources/`: `email.rs`, for codes found over
-IMAP. `sources/mod.rs` says more.
 
 To try the webcam tab without a webcam, set `OTP_MANAGER_FAKE_CAMERA` to a folder
 of images and use a debug build (`cargo run`).
 
 ## Storage and security
 
-Accounts live in one file, `vault.otp`:
+Accounts and app passwords for email live in one file, `vault.otp`:
 
 - Windows: `%APPDATA%\otp-manager\data\`
 - Linux: `~/.local/share/otp-manager/`
@@ -81,7 +94,7 @@ master password opens it on any computer.
 The key comes from the master password through Argon2id (64 MiB, 3 passes), and
 the file is encrypted with XChaCha20-Poly1305. There is no password recovery.
 This protects the file, not a computer that already runs malware: while the app
-is unlocked the secrets are in memory, and text typed into the window is not
+is unlocked the secrets are in memory, an app password can open the whole mailbox, and text typed into the window is not
 wiped from memory. The code has had no outside security review.
 
 ## Licences

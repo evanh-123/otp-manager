@@ -314,6 +314,7 @@ export component AppWindow inherits Window {
 
     in property <bool> mail-checking;
     in property <bool> mail-offline;
+    in property <string> mail-no-code;
 
     callback refresh-mail;
     callback dismiss-mail(int);
@@ -454,11 +455,12 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     height: 30px;
                     Text {
-                        text: root.mail-checking ? "Checking your email…" : root.mail-offline ? "Email is not connected, trying again" : root.mail-rows.length == 0 ? "No new codes in your email" : "From your email";
+                        text: root.mail-checking ? "Checking your email…" : root.mail-offline ? "Email is not connected, trying again"  : root.mail-no-code != "" ? root.mail-no-code : root.mail-rows.length == 0 ? "No new codes in your email" : "From your email";
                         font-size: 13px;
                         color: Theme.muted;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
+                        overflow: elide;
                     }
                     IconButton {
                         icon: @image-url("icons/refresh.svg");

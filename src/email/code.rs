@@ -35,6 +35,7 @@ static FOLLOWS: LazyLock<Regex> = LazyLock::new(|| {
         r"|to (verify|confirm|log|sign|continue|complete|finish|access|activate|reset)\b)",
     ))
 });
+static ENDS_IN_CODE: LazyLock<Regex> = LazyLock::new(|| regex(r"(code|pin|otp|passcode|password)\s*$"));
 static CODE_WORD: LazyLock<Regex> =
     LazyLock::new(|| regex(r"code|\bpin\b|\botp\b|kod|код|c[oó]dig|codice|码|碼|コード|코드"));
 /// Words before other kinds of numbers.
@@ -82,6 +83,13 @@ fn regex(pattern: &str) -> Regex {
 /// The code, ready to paste, or `None` if the email has none.
 pub fn find(subject: &str, text: &str) -> Option<String> {
     let (subject, text) = (clean(subject), clean(text));
+    // Nothing but a number, as in a test that someone sends to themselves.
+    let only = if text.trim().is_empty() { subject.trim() } else { text.trim() };
+    if CANDIDATE.find(only).is_some_and(|found| found.len() == only.len())
+        && only.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return Some(tidy(only));
+    }
     let whole = format!("{subject}\n{text}");
     if !(STRONG.is_match(&whole) || CODE_WORD.is_match(&whole)) || MEETING.is_match(&whole) {
         return None;
@@ -142,6 +150,11 @@ impl Mail {
         let mut points = 0;
         if leads || follows {
             points += 4;
+            // "Your code is 49205" says enough by itself, unlike "VS Code 49205".
+            let joined = near.trim_end().ends_with(|c: char| c.is_alphanumeric()) && ENDS_IN_CODE.is_match(near);
+            if !mixed && (follows || !joined) {
+                points += 1;
+            }
         } else if CODE_WORD.is_match(last(before, 60)) || CODE_WORD.is_match(first(after, 40)) {
             points += 2;
         }
@@ -277,6 +290,14 @@ mod tests {
                 "7731024",
             ),
             ("Your access code: 1984", "Use 1984 to sign in.", "1984"),
+            ("", "Your code is 49205", "49205"),
+            ("test", "Your code is 4920\n", "4920"),
+            ("(no subject)", "your code is: 49205", "49205"),
+            ("Hi", "Your code: 7719204", "7719204"),
+            ("Code", "49206 is your code", "49206"),
+            ("", "482 913\n", "482913"),
+            ("test", "\n482914\n", "482914"),
+            ("482915", "", "482915"),
             ("Your PIN", "Your one-time PIN is 2047. It is valid for 15 minutes.", "2047"),
             (
                 "Sign in to Workspace",
@@ -397,6 +418,9 @@ mod tests {
                 "Security alert",
                 "New sign-in on Windows\nsam@example.com\nWe noticed a new sign-in to your account. If this was you, you don't need to do anything.\n1600 Example Parkway, Mountain View, CA 94043, USA",
             ),
+            ("Plans", "VS Code 49205 is out. Area code is 20500, zip code: 90210."),
+            ("Sale", "Your discount code is 49205. 20% off at checkout."),
+            ("Parcel", "Your order code is 49205. Your tracking code: 77192041."),
             ("Lunch?", "Are you free at 12:30? The door code changed, ask Kim."),
             (
                 "Meeting notes",

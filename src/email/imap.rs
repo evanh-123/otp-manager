@@ -90,10 +90,13 @@ impl Session {
         self.send(b" ")?;
         self.send_string(password)?;
         self.send(b"\r\n")?;
-        self.finish().map(|_| ())
+        match self.finish() {
+            Err(Problem::Unreachable(answer)) if is_refusal(&answer) => Err(Problem::Refused(answer)),
+            result => result.map(|_| ()),
+        }
     }
 
-    /// Opens the inbox for reading only. Again gives its state as of now.
+    /// Opens the inbox for reading only.
     pub fn open(&mut self) -> Result<Opened, Problem> {
         self.send_tagged("EXAMINE INBOX\r\n")?;
         let mut opened = Opened { validity: 0, messages: 0, next: None };
@@ -103,6 +106,13 @@ impl Session {
             opened.next = number_after(&response.text, "UIDNEXT ").or(opened.next);
         }
         Ok(opened)
+    }
+
+    /// The state of the inbox as of now. Gmail can answer from memory unless it gets a NOOP.
+    pub fn open_again(&mut self) -> Result<Opened, Problem> {
+        self.send_tagged("NOOP\r\n")?;
+        self.finish()?;
+        self.open()
     }
 
     /// The newest messages by position, where `messages` is how many there are.
@@ -186,7 +196,7 @@ impl Session {
         self.send(format!("{{{}}}\r\n", text.len()).as_bytes())?;
         let answer = self.response()?.text;
         if !answer.starts_with('+') {
-            return Err(refusal(&answer));
+            return Err(Problem::Unreachable(answer));
         }
         self.send(text.as_bytes())
     }
@@ -200,7 +210,7 @@ impl Session {
             let response = self.response()?;
             if let Some(result) = response.text.strip_prefix(&tag) {
                 let ok = result.get(..2).is_some_and(|start| start.eq_ignore_ascii_case("OK"));
-                return if ok { Ok(responses) } else { Err(refusal(result)) };
+                return if ok { Ok(responses) } else { Err(Problem::Unreachable(result.into())) };
             }
             size += response.text.len() + response.data.iter().map(Vec::len).sum::<usize>();
             if size > LIMIT {
@@ -266,17 +276,35 @@ impl Session {
     /// Returns false if nothing came in time.
     fn receive(&mut self, time: Duration) -> Result<bool, Problem> {
         let lost = |e: std::io::Error| Problem::Unreachable(e.to_string());
-        self.stream.get_ref().set_read_timeout(Some(time.max(Duration::from_millis(1)))).map_err(lost)?;
+        let waits = |e: &std::io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
+        let end = Instant::now() + time;
         let mut bytes = [0; 16 * 1024];
-        match self.stream.read(&mut bytes) {
-            Ok(0) => Err(Problem::Unreachable("the server closed the connection".into())),
-            Ok(count) => {
-                self.buffer.extend_from_slice(&bytes[..count]);
-                Ok(true)
+        loop {
+            // Windows can lose data when a read times out. So this reads only what is there,
+            // and waits with a peek, which takes nothing.
+            self.stream.get_ref().set_nonblocking(true).map_err(lost)?;
+            let read = self.stream.read(&mut bytes);
+            self.stream.get_ref().set_nonblocking(false).map_err(lost)?;
+            match read {
+                Ok(0) => return Err(Problem::Unreachable("the server closed the connection".into())),
+                Ok(count) => {
+                    self.buffer.extend_from_slice(&bytes[..count]);
+                    return Ok(true);
+                }
+                Err(e) if waits(&e) => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(lost(e)),
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(false),
-            Err(e) if e.kind() == ErrorKind::Interrupted => Ok(true),
-            Err(e) => Err(lost(e)),
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            self.stream.get_ref().set_read_timeout(Some(left.max(Duration::from_millis(1)))).map_err(lost)?;
+            match self.stream.get_ref().peek(&mut [0]) {
+                Err(e) if waits(&e) => return Ok(false),
+                Err(e) if e.kind() != ErrorKind::Interrupted => return Err(lost(e)),
+                _ => {}
+            }
         }
     }
 }
@@ -286,15 +314,21 @@ fn too_much() -> Problem {
 }
 
 /// Tells a wrong password from a server that has a bad moment.
-fn refusal(answer: &str) -> Problem {
+fn is_refusal(answer: &str) -> bool {
     let upper = answer.to_ascii_uppercase();
-    let passing =
-        ["[UNAVAILABLE]", "[INUSE]", "[LIMIT]", "[OVERQUOTA]", "TOO MANY", "TEMPORAR", "TRY AGAIN", "SYSTEM ERROR"];
-    if passing.iter().any(|reason| upper.contains(reason)) {
-        Problem::Unreachable(answer.into())
-    } else {
-        Problem::Refused(answer.into())
-    }
+    let passing = [
+        "[UNAVAILABLE]",
+        "[INUSE]",
+        "[LIMIT]",
+        "[OVERQUOTA]",
+        "[THROTTLED]",
+        "EXCEEDED",
+        "TOO MANY",
+        "TEMPORAR",
+        "TRY AGAIN",
+        "SYSTEM ERROR",
+    ];
+    (upper.starts_with("NO") || upper.starts_with("BAD")) && !passing.iter().any(|reason| upper.contains(reason))
 }
 
 /// The number in `* 23 EXISTS`.
@@ -356,9 +390,8 @@ mod tests {
 
     #[test]
     fn wrong_password_or_bad_moment() {
-        let refused = |text| matches!(refusal(text), Problem::Refused(_));
-        assert!(refused("NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)"));
-        assert!(!refused("NO [ALERT] Too many simultaneous connections. (Failure)"));
-        assert!(!refused("NO [UNAVAILABLE] Temporary authentication failure."));
+        assert!(is_refusal("NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)"));
+        assert!(!is_refusal("NO [ALERT] Too many simultaneous connections. (Failure)"));
+        assert!(!is_refusal("NO [UNAVAILABLE] Temporary authentication failure."));
     }
 }

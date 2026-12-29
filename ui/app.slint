@@ -193,60 +193,75 @@ component PasswordPage {
     in property <bool> creating;
     in property <bool> busy;
     in-out property <string> error;
-    callback submit(string, string);
+    pure callback weak(string) -> bool;
+    callback submit(string, string, bool);
     callback about;
-    function go() { if (!root.busy) { root.submit(first.text, second.text); } }
+    property <bool> agreed;
+    property <bool> warn: root.creating && root.weak(first.text);
+    function go() { if (!root.busy) { root.submit(first.text, second.text, root.agreed); } }
     init => { first.focus(); }
 
-    VerticalLayout {
-        padding: 28px;
-        alignment: center;
-        spacing: 16px;
-        HorizontalLayout {
-            alignment: start;
-            Image { source: @image-url("icons/app.svg"); width: 52px; height: 52px; }
-        }
-        Text {
-            text: root.creating ? "Choose a master password" : "Unlock your codes";
-            font-size: 21px;
-            font-weight: 600;
-            color: Theme.text;
-            wrap: word-wrap;
-        }
-        if root.creating: Text {
-            text: "It encrypts your accounts on this computer. If you forget it, they cannot be recovered.";
-            font-size: 14px;
-            color: Theme.muted;
-            wrap: word-wrap;
-        }
-        first := Field {
-            label: "Master password";
-            password: true;
-            enabled: !root.busy;
-            edited => { root.error = ""; }
-            accepted => { if (root.creating) { second.focus(); } else { root.go(); } }
-        }
-        // Kept in the tree so that Enter can move to it, and given no room when unlocking.
-        second := Field {
-            visible: root.creating;
-            height: root.creating ? self.preferred-height : 0px;
-            label: "Type it again";
-            password: true;
-            enabled: root.creating && !root.busy;
-            edited => { root.error = ""; }
-            accepted => { root.go(); }
-        }
-        if root.error != "": Problem { text: root.error; }
-        Button {
-            text: root.busy ? "Working…" : root.creating ? "Create vault" : "Unlock";
-            enabled: !root.busy;
-            clicked => { root.go(); }
-        }
-        if !root.creating: Button {
-            text: "About";
-            kind: ButtonKind.plain;
-            enabled: !root.busy;
-            clicked => { root.about(); }
+    // Scrolls when the warning does not fit in a small window.
+    Flickable {
+        content-height: layout.height;
+        layout := VerticalLayout {
+            width: 100%;
+            height: max(root.height, self.preferred-height);
+            padding: 28px;
+            alignment: center;
+            spacing: 16px;
+            HorizontalLayout {
+                alignment: start;
+                Image { source: @image-url("icons/app.svg"); width: 52px; height: 52px; }
+            }
+            Text {
+                text: root.creating ? "Choose a master password" : "Unlock your codes";
+                font-size: 21px;
+                font-weight: 600;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            if root.creating: Text {
+                text: "It encrypts your accounts on this computer. If you forget it, they cannot be recovered.";
+                font-size: 14px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+            first := Field {
+                label: "Master password";
+                password: true;
+                enabled: !root.busy;
+                edited => { root.error = ""; root.agreed = false; }
+                accepted => { if (root.creating) { second.focus(); } else { root.go(); } }
+            }
+            // Kept in the tree so that Enter can move to it, and given no room when unlocking.
+            second := Field {
+                visible: root.creating;
+                height: root.creating ? self.preferred-height : 0px;
+                label: "Type it again";
+                password: true;
+                enabled: root.creating && !root.busy;
+                edited => { root.error = ""; }
+                accepted => { root.go(); }
+            }
+            if root.warn: Check {
+                label: "Use this password anyway";
+                text: "It may not be secure. It is short or easy to guess, so someone who gets a copy of your vault file could open it and see all your codes.";
+                checked: root.agreed;
+                toggled => { if (!root.busy) { root.error = ""; root.agreed = !root.agreed; } }
+            }
+            if root.error != "": Problem { text: root.error; }
+            Button {
+                text: root.busy ? "Working…" : root.creating ? "Create vault" : "Unlock";
+                enabled: !root.busy;
+                clicked => { root.go(); }
+            }
+            if !root.creating: Button {
+                text: "About";
+                kind: ButtonKind.plain;
+                enabled: !root.busy;
+                clicked => { root.about(); }
+            }
         }
     }
 }
@@ -281,7 +296,8 @@ export component AppWindow inherits Window {
     in property <int> edit-id;
     in-out property <bool> confirm-delete;
 
-    callback submit-password(string, string);
+    pure callback weak-password(string) -> bool;
+    callback submit-password(string, string, bool);
     callback lock;
     callback search;
     callback copy(int);
@@ -391,7 +407,8 @@ export component AppWindow inherits Window {
             creating: root.page == Page.create;
             busy: root.busy;
             error <=> root.error;
-            submit(first, second) => { root.submit-password(first, second); }
+            weak(password) => { root.weak-password(password) }
+            submit(first, second, agreed) => { root.submit-password(first, second, agreed); }
             about => { root.error = ""; root.page = Page.about; }
         }
 

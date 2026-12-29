@@ -24,7 +24,6 @@ use zeroize::Zeroizing;
 
 slint::include_modules!();
 
-const MIN_PASSWORD: usize = 8;
 const COPIED_LABEL: Duration = Duration::from_millis(1500);
 const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(30);
 
@@ -330,7 +329,10 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
         let _ = slint::quit_event_loop();
     });
 
-    window.on_submit_password(|first, second| with_app(|app, window| app.submit_password(window, &first, &second)));
+    window.on_submit_password(|first, second, agreed| {
+        with_app(|app, window| app.submit_password(window, &first, &second, agreed))
+    });
+    window.on_weak_password(|password| vault::is_weak(&password));
     window.on_lock(|| with_app(App::lock));
     window.on_search(|| with_app(App::show_rows));
     window.on_copy(|id| with_app(|app, window| app.copy(window, id)));
@@ -476,14 +478,14 @@ impl App {
 
     /// The password hash takes a noticeable moment by design, so it runs on its
     /// own thread and the window stays responsive.
-    fn submit_password(&mut self, window: &AppWindow, first: &str, second: &str) {
+    fn submit_password(&mut self, window: &AppWindow, first: &str, second: &str, agreed: bool) {
         let creating = window.get_page() == Page::Create;
         let problem = match () {
-            _ if creating && first.chars().count() < MIN_PASSWORD => {
-                Some(format!("Use at least {MIN_PASSWORD} characters."))
+            _ if first.is_empty() => Some("Type your master password."),
+            _ if creating && first != second => Some("The two passwords are not the same."),
+            _ if creating && !agreed && vault::is_weak(first) => {
+                Some("Choose a stronger password, or tick the box to use this one.")
             }
-            _ if creating && first != second => Some("The two passwords are not the same.".into()),
-            _ if first.is_empty() => Some("Type your master password.".into()),
             _ => None,
         };
         if let Some(problem) = problem {

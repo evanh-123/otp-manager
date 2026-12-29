@@ -63,6 +63,8 @@ struct App {
     clipboard: Option<Clipboard>,
     tick: Timer,
     copied_timer: Timer,
+    /// The code that was copied last, until it is cleared.
+    clipboard_code: Zeroizing<String>,
     clipboard_timer: Timer,
     popup: Option<CodePopup>,
     popup_timer: Timer,
@@ -152,7 +154,10 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     window.show()?;
-    slint::run_event_loop()
+    let result = slint::run_event_loop();
+    // The timer that does this ends with the app.
+    with_app(|app, _| app.clear_clipboard());
+    result
 }
 
 /// A notification must not take the keyboard away from what someone is typing into.
@@ -307,6 +312,7 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
         clipboard: None,
         tick: Timer::default(),
         copied_timer: Timer::default(),
+        clipboard_code: Zeroizing::default(),
         clipboard_timer: Timer::default(),
         popup: None,
         popup_timer: Timer::default(),
@@ -532,6 +538,7 @@ impl App {
         self.clear_import(window);
         self.tick.stop();
         self.rows.set_vec(vec![]);
+        window.set_account_count(0);
         self.show_tray();
         clear_draft(window);
         window.set_query("".into());
@@ -640,16 +647,21 @@ impl App {
                 app.show_mail(window);
             })
         });
-        self.clipboard_timer.start(TimerMode::SingleShot, CLIPBOARD_LIFETIME, move || {
-            with_app(|app, _| {
-                if let Some(clipboard) = &mut app.clipboard
-                    && clipboard.get_text().is_ok_and(|text| text == code)
-                {
-                    let _ = clipboard.clear();
-                }
-            })
-        });
+        self.clipboard_code = Zeroizing::new(code);
+        self.clipboard_timer
+            .start(TimerMode::SingleShot, CLIPBOARD_LIFETIME, || with_app(|app, _| app.clear_clipboard()));
         true
+    }
+
+    /// Clears the code that was copied last, unless something else was copied since.
+    fn clear_clipboard(&mut self) {
+        let code = std::mem::take(&mut self.clipboard_code);
+        if !code.is_empty()
+            && let Some(clipboard) = &mut self.clipboard
+            && clipboard.get_text().is_ok_and(|text| text == *code)
+        {
+            let _ = clipboard.clear();
+        }
     }
 
     fn show_settings(&self, window: &AppWindow) {
@@ -927,6 +939,7 @@ impl App {
 
     fn clear_import(&mut self, window: &AppWindow) {
         self.camera = None;
+        window.set_camera_picture(Image::default());
         self.import = phone::Import::default();
         window.set_method(Method::Picture);
         window.set_from_files(false);
@@ -940,6 +953,7 @@ impl App {
             self.start_camera(window);
         } else {
             self.camera = None;
+            window.set_camera_picture(Image::default());
         }
     }
 
@@ -1378,6 +1392,9 @@ fn read_mailbox(window: &AppWindow) -> Result<email::Mailbox, String> {
         }
         None => (server, 993),
     };
+    if server.is_empty() || port == 0 {
+        return Err("Type the name of the IMAP server, such as imap.example.com.".into());
+    }
     // Google and Yahoo show these passwords in groups, but the spaces are not part of them.
     let password = match window.get_provider() {
         Provider::Other => password.to_string(),

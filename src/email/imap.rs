@@ -8,10 +8,13 @@ use native_tls::{TlsConnector, TlsStream};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// How often waiting looks whether it should end.
 const WAKE: Duration = Duration::from_millis(400);
+/// The longest that one command may take, however slowly the answer trickles in.
+const COMMAND: Duration = Duration::from_secs(120);
 /// More than this is not read of a message. Codes stand near the start, and large
 /// attachments come last.
 const MESSAGE: usize = 256 * 1024;
@@ -23,6 +26,8 @@ pub struct Session {
     /// Received, but not used yet.
     buffer: Vec<u8>,
     tag: u32,
+    /// When the current command has to be done.
+    deadline: Instant,
 }
 
 /// One response: its text, and the raw data that came inside it.
@@ -55,8 +60,9 @@ pub enum Idle {
 }
 
 impl Session {
-    /// `connected` gets the connection early, so that it can be cut off from outside.
-    pub fn connect(server: &str, port: u16, connected: impl FnOnce(&TcpStream)) -> Result<Self, Problem> {
+    /// `connected` gets the connection early, so that it can be cut off from outside. If it
+    /// returns false, nothing is sent any more.
+    pub fn connect(server: &str, port: u16, connected: impl FnOnce(&TcpStream) -> bool) -> Result<Self, Problem> {
         let unreachable = |e: std::io::Error| Problem::Unreachable(e.to_string());
         let mut last = std::io::Error::other("the server name was not found");
         let mut tcp = None;
@@ -72,11 +78,13 @@ impl Session {
         let tcp = tcp.ok_or(last).map_err(unreachable)?;
         tcp.set_read_timeout(Some(TIMEOUT)).map_err(unreachable)?;
         tcp.set_write_timeout(Some(TIMEOUT)).map_err(unreachable)?;
-        connected(&tcp);
+        if !connected(&tcp) {
+            return Err(Problem::Unreachable("it is no longer needed".into()));
+        }
         let secure = |e: String| Problem::Unreachable(format!("no secure connection, {e}"));
         let connector = TlsConnector::new().map_err(|e| secure(e.to_string()))?;
         let stream = connector.connect(server, tcp).map_err(|e| secure(e.to_string()))?;
-        let mut session = Self { stream, buffer: Vec::new(), tag: 0 };
+        let mut session = Self { stream, buffer: Vec::new(), tag: 0, deadline: Instant::now() + COMMAND };
         let greeting = session.response()?.text;
         if !greeting.to_ascii_uppercase().starts_with("* OK") {
             return Err(Problem::Unreachable(greeting));
@@ -206,6 +214,7 @@ impl Session {
 
     fn send_tagged(&mut self, command: &str) -> Result<String, Problem> {
         self.tag += 1;
+        self.deadline = Instant::now() + COMMAND;
         self.send(format!("a{} {command}", self.tag).as_bytes())?;
         Ok(format!("a{} ", self.tag))
     }
@@ -213,8 +222,7 @@ impl Session {
     /// Quoted if possible. Anything else has to be announced by its length first.
     fn send_string(&mut self, text: &str) -> Result<(), Problem> {
         if text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
-            let quoted = zeroize::Zeroizing::new(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")));
-            return self.send(quoted.as_bytes());
+            return self.send(quoted(text).as_bytes());
         }
         self.send(format!("{{{}}}\r\n", text.len()).as_bytes())?;
         let answer = self.response()?.text;
@@ -244,7 +252,7 @@ impl Session {
     }
 
     fn response(&mut self) -> Result<Response, Problem> {
-        self.response_within(TIMEOUT)?.ok_or_else(|| Problem::Unreachable("the server stopped answering".into()))
+        self.response_within(TIMEOUT)?.ok_or_else(silent)
     }
 
     /// `None` if nothing starts to arrive in time.
@@ -252,23 +260,21 @@ impl Session {
         let mut response = Response::default();
         let Some(mut line) = self.line(time)? else { return Ok(None) };
         // A line that ends in {5} is followed by 5 bytes of data and then goes on.
+        let mut total = 0;
         loop {
-            let size = line.strip_suffix('}').and_then(|l| l.rsplit_once('{')).and_then(|(_, size)| size.parse().ok());
+            let size = if is_status(&line) && response.data.is_empty() { None } else { announced(&line) };
             response.text.push_str(&line);
             let Some(size) = size else { return Ok(Some(response)) };
-            if size > LIMIT {
+            // Also counts the line, so that many empty pieces have an end too.
+            total = usize::saturating_add(total, size).saturating_add(line.len());
+            if total > LIMIT {
                 return Err(too_much());
             }
             while self.buffer.len() < size {
                 self.receive_or_fail()?;
             }
             response.data.push(self.buffer.drain(..size).collect());
-            line = loop {
-                if let Some(line) = self.line(TIMEOUT)? {
-                    break line;
-                }
-                return Err(Problem::Unreachable("the server stopped answering".into()));
-            };
+            line = self.line(TIMEOUT)?.ok_or_else(silent)?;
         }
     }
 
@@ -292,12 +298,15 @@ impl Session {
     fn receive_or_fail(&mut self) -> Result<(), Problem> {
         match self.receive(TIMEOUT)? {
             true => Ok(()),
-            false => Err(Problem::Unreachable("the server stopped answering".into())),
+            false => Err(silent()),
         }
     }
 
     /// Returns false if nothing came in time.
     fn receive(&mut self, time: Duration) -> Result<bool, Problem> {
+        if Instant::now() > self.deadline {
+            return Err(Problem::Unreachable("the server took far too long".into()));
+        }
         let lost = |e: std::io::Error| Problem::Unreachable(e.to_string());
         let waits = |e: &std::io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
         let end = Instant::now() + time;
@@ -330,6 +339,38 @@ impl Session {
             }
         }
     }
+}
+
+fn silent() -> Problem {
+    Problem::Unreachable("the server stopped answering".into())
+}
+
+/// Quoted in one go, so that no copy of a password stays behind in memory.
+fn quoted(text: &str) -> Zeroizing<String> {
+    let mut quoted = Zeroizing::new(String::with_capacity(text.len() * 2 + 2));
+    quoted.push('"');
+    for c in text.chars() {
+        if matches!(c, '"' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// The 5 in a line that ends in {5}.
+fn announced(line: &str) -> Option<usize> {
+    line.strip_suffix('}')?.rsplit_once('{')?.1.parse().ok()
+}
+
+/// Whether this is a message for people, as in `* OK Hello {5}`, where that means nothing.
+fn is_status(line: &str) -> bool {
+    let mut words = line.split(' ');
+    words.next() == Some("+")
+        || words.next().is_some_and(|word| {
+            ["OK", "NO", "BAD", "BYE", "PREAUTH"].iter().any(|status| word.eq_ignore_ascii_case(status))
+        })
 }
 
 fn too_much() -> Problem {
@@ -409,6 +450,15 @@ mod tests {
         assert_eq!(exists("* 23 EXISTS"), Some(23));
         assert_eq!(exists("* 23 EXPUNGE"), None);
         assert_eq!(number_after("* OK [UIDVALIDITY 77] UIDs valid", "UIDVALIDITY "), Some(77));
+    }
+
+    #[test]
+    fn data_in_answers() {
+        assert_eq!(announced("* 1 FETCH (UID 1 BODY[]<0> {345}"), Some(345));
+        assert_eq!(announced("* 1 FETCH (UID 1 BODY[] {-5}"), None);
+        assert!(is_status("* OK [ALERT] Read this {99}") && is_status("a12 no {5}") && is_status("+ go on {5}"));
+        assert!(!is_status("* 1 FETCH (BODY[] {5}"));
+        assert_eq!(quoted(r#"a"b\c"#).as_str(), r#""a\"b\\c""#);
     }
 
     #[test]

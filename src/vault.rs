@@ -120,7 +120,12 @@ impl Vault {
             .decrypt(&XNonce::from(nonce), Payload { msg: &file[HEADER..], aad: &file[..HEADER] })
             .map(Zeroizing::new)
             .map_err(|_| OpenError::WrongPassword)?;
-        let contents = serde_json::from_slice(&plain).map_err(|_| other("The vault was made by a newer version."))?;
+        let contents: Contents =
+            serde_json::from_slice(&plain).map_err(|_| other("The vault was made by a newer version."))?;
+        // Codes cannot be made with, for example, a period of 0 seconds.
+        if contents.accounts.iter().any(|a| !matches!(a.digits, 6 | 8) || !(1..=3600).contains(&a.period)) {
+            return Err(other("The vault has an account that this version does not support."));
+        }
         Ok(Self { path: path.into(), kdf, key, contents })
     }
 
@@ -217,16 +222,34 @@ impl Vault {
     }
 
     fn write(&self, contents: &Contents) -> Result<(), String> {
-        let plain = Zeroizing::new(serde_json::to_vec(contents).map_err(|e| e.to_string())?);
+        // Measured first, because text that grows leaves copies of its start in memory.
+        let mut size = Size(0);
+        serde_json::to_writer(&mut size, contents).map_err(|e| e.to_string())?;
+        let mut plain = Zeroizing::new(Vec::with_capacity(size.0));
+        serde_json::to_writer(&mut *plain, contents).map_err(|e| e.to_string())?;
         let mut nonce = [0; 24];
         getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
         let mut file = self.kdf.to_vec();
         file.extend_from_slice(&nonce);
         let sealed = XChaCha20Poly1305::new((&*self.key).into())
-            .encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: &file })
+            .encrypt(&XNonce::from(nonce), Payload { msg: plain.as_slice(), aad: &file })
             .map_err(|_| "The vault could not be encrypted.")?;
         file.extend_from_slice(&sealed);
         replace_file(&self.path, &file).map_err(|e| format!("The vault could not be saved: {e}"))
+    }
+}
+
+/// Counts what is written to it.
+struct Size(usize);
+
+impl Write for Size {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -247,15 +270,27 @@ fn derive(kdf: &[u8; KDF_END], password: &str) -> Result<Zeroizing<[u8; 32]>, St
 /// old file or the new one.
 fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temporary = path.with_extension("tmp");
+    // Left over from a crash. Always a new file, so that it is private from the start.
+    let _ = fs::remove_file(&temporary);
     let mut options = File::options();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    fs::rename(&temporary, path)
+    let result = written.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    // On Linux, the new name is only safe from a power cut once the folder is saved too.
+    #[cfg(unix)]
+    if let Some(folder) = path.parent()
+        && result.is_ok()
+    {
+        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    result
 }
 
 /// Whether to warn about a new master password. This only catches the obvious ones: short,
@@ -363,6 +398,29 @@ mod tests {
             fs::write(&path, bad).unwrap();
             assert!(matches!(Vault::open(&path, "correct horse"), Err(OpenError::Other(_))));
         }
+    }
+
+    #[test]
+    fn refuses_impossible_accounts() {
+        let dir = Dir::new("impossible");
+        let path = dir.0.join("vault.otp");
+        let mut vault = Vault::create(&path, "pass").unwrap();
+        // A crash while saving must not get in the way of the next save.
+        fs::write(path.with_extension("tmp"), "old").unwrap();
+        let account = |digits, period| Account {
+            id: 1,
+            issuer: "A".into(),
+            name: "b".into(),
+            secret: Zeroizing::new("JBSWY3DPEHPK3PXP".into()),
+            algorithm: Algorithm::Sha1,
+            digits,
+            period,
+        };
+        for (digits, period, fine) in [(6, 30, true), (6, 0, false), (12, 30, false)] {
+            vault.change(|contents| contents.accounts = vec![account(digits, period)]).unwrap();
+            assert_eq!(Vault::open(&path, "pass").is_ok(), fine, "{digits} {period}");
+        }
+        assert!(!path.with_extension("tmp").exists());
     }
 
     #[test]

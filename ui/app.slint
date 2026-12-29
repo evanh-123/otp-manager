@@ -319,6 +319,7 @@ export component AppWindow inherits Window {
 
     in-out property <bool> popup-codes;
     in-out property <bool> copy-codes;
+    in-out property <bool> skip-promotions: true;
 
     callback open-settings;
     callback save-settings;
@@ -431,8 +432,14 @@ export component AppWindow inherits Window {
                 checked: root.copy-codes;
                 toggled => { root.copy-codes = !root.copy-codes; root.save-settings(); }
             }
+            Check {
+                label: "Skip Gmail's Promotions tab";
+                text: "Newsletters land there, and their numbers can look like codes. Turn this off if a real code does not show up.";
+                checked: root.skip-promotions;
+                toggled => { root.skip-promotions = !root.skip-promotions; root.save-settings(); }
+            }
             Text {
-                text: root.mailboxes.length == 0 ? "These start working once you connect an email with the envelope button." : "Both work while the app is unlocked.";
+                text: root.mailboxes.length == 0 ? "These start working once you connect an email with the envelope button." : "These work while the app is unlocked.";
                 font-size: 13px;
                 color: Theme.muted;
                 wrap: word-wrap;

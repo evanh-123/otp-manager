@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 
 slint::include_modules!();
 
-const MIN_PASSWORD: usize = 4;
+const MIN_PASSWORD: usize = 8;
 const COPIED_LABEL: Duration = Duration::from_millis(1500);
 const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(30);
 
@@ -383,10 +383,22 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
     });
     window.on_save_settings(|| {
         with_app(|app, window| {
-            let settings = Settings { popup: window.get_popup_codes(), copy: window.get_copy_codes() };
+            let settings = Settings {
+                popup: window.get_popup_codes(),
+                copy: window.get_copy_codes(),
+                promotions: !window.get_skip_promotions(),
+            };
+            let before = app.vault.as_ref().map(|vault| vault.settings()).unwrap_or_default();
             let result = app.vault.as_mut().map_or(Ok(()), |vault| vault.set_settings(settings));
             window.set_error(result.err().unwrap_or_default().into());
             app.show_settings(window);
+            if settings.promotions && !before.promotions {
+                // Looks again for the ones that were skipped.
+                app.refresh_mail(window);
+            } else if before.promotions && !settings.promotions {
+                app.mail_codes.retain(|mail| !mail.found.promotion);
+                app.show_mail(window);
+            }
         })
     });
     window.on_refresh_mail(|| with_app(App::refresh_mail));
@@ -642,6 +654,7 @@ impl App {
         let settings = self.vault.as_ref().map(|vault| vault.settings()).unwrap_or_default();
         window.set_popup_codes(settings.popup);
         window.set_copy_codes(settings.copy);
+        window.set_skip_promotions(!settings.promotions);
     }
 
     /// Does what the settings say about a code that has just arrived.
@@ -787,6 +800,10 @@ impl App {
                 watch.status = Status::Refused;
             }
             email::Event::Code(found) => {
+                let settings = self.vault.as_ref().map(|vault| vault.settings()).unwrap_or_default();
+                if found.promotion && !settings.promotions {
+                    return;
+                }
                 let shown =
                     self.mail_codes.iter().any(|mail| mail.mailbox == id && mail.found.message == found.message);
                 let saved = self.vault.iter().flat_map(|vault| vault.mail_done());

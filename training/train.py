@@ -1,7 +1,8 @@
 """Trains the model for src/email/model.rs, from what the `emails` example prints:
 
     cargo build --release --example emails
-    python3 training/generate.py 60000 1 | target/release/examples/emails > features.jsonl
+    python3 training/real_text.py train > prose.jsonl
+    python3 training/generate.py 260000 1 prose.jsonl | target/release/examples/emails > features.jsonl
     python3 training/train.py features.jsonl src/email/model.bin
 
 Needs numpy and scipy. Takes a few minutes.
@@ -11,7 +12,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 WORDS, SIZE, PARTS, HIDDEN = 8192, 12, 5, 24
-EPOCHS, BATCH, RATE = 5, 256, 0.004
+EPOCHS, BATCH, RATE = 7, 256, 0.004
 R = np.random.default_rng(1)
 
 rows, labels = [], []

@@ -136,6 +136,29 @@ impl Session {
         Ok(self.finish()?.iter().filter_map(|response| arrival(&response.text)).collect())
     }
 
+    /// Whether this server can search the way that Gmail does.
+    pub fn is_gmail(&mut self) -> Result<bool, Problem> {
+        self.send_tagged("CAPABILITY\r\n")?;
+        Ok(self.finish()?.iter().any(|response| response.text.contains("X-GM-EXT-1")))
+    }
+
+    /// Whether Gmail put this recent message under Promotions. If the search does not
+    /// work, the answer is no, so that no code gets lost.
+    pub fn is_promotion(&mut self, uid: u32) -> Result<bool, Problem> {
+        self.send_tagged("UID SEARCH X-GM-RAW \"category:promotions newer_than:1d\"\r\n")?;
+        let tag = format!("a{} ", self.tag);
+        let mut found = false;
+        loop {
+            let text = self.response()?.text;
+            if text.starts_with(&tag) {
+                return Ok(found);
+            }
+            if let Some(uids) = text.strip_prefix("* SEARCH") {
+                found |= uids.split_whitespace().any(|found| found.parse() == Ok(uid));
+            }
+        }
+    }
+
     /// The start of one message, or `None` if it is gone.
     pub fn message(&mut self, uid: u32) -> Result<Option<Vec<u8>>, Problem> {
         self.send_tagged(&format!("UID FETCH {uid} (UID BODY.PEEK[]<0.{MESSAGE}>)\r\n"))?;

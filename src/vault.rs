@@ -37,12 +37,14 @@ pub struct Contents {
     pub settings: Settings,
 }
 
-/// What to do when a code arrives by email.
+/// What to do when a code arrives by email. `false` is always what new vaults start with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub popup: bool,
     pub copy: bool,
+    /// Whether to show codes that Gmail put under Promotions too.
+    pub promotions: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -311,8 +313,11 @@ mod tests {
         vault.add_mail_done(vec![done(20)], 15).unwrap();
         assert!(Vault::open(&path, "correct horse").unwrap().mail_done() == [done(20)]);
         assert_eq!(vault.settings(), Settings::default());
-        vault.set_settings(Settings { popup: true, copy: false }).unwrap();
-        assert_eq!(Vault::open(&path, "correct horse").unwrap().settings(), Settings { popup: true, copy: false });
+        vault.set_settings(Settings { popup: true, ..Settings::default() }).unwrap();
+        assert_eq!(
+            Vault::open(&path, "correct horse").unwrap().settings(),
+            Settings { popup: true, ..Settings::default() }
+        );
         vault.remove_mailbox(reopened.mailboxes()[0].id).unwrap();
         assert!(vault.mailboxes().is_empty());
         let old: Contents = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();

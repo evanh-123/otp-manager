@@ -1,12 +1,13 @@
 import { AboutSlint, ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, ButtonKind, Choice, Field, IconButton } from "widgets.slint";
+import { Button, ButtonKind, Check, Choice, Field, IconButton } from "widgets.slint";
 import { Distance, Guide, Hint } from "guide.slint";
 import { EmailSetup, MailboxList, MailboxRow, MailCodeRow, MailRow, Provider } from "email.slint";
 import { Tray, TrayRow } from "tray.slint";
-export { Theme, Hint, MailboxRow, MailRow, Provider, Tray, TrayRow }
+import { CodePopup } from "popup.slint";
+export { Theme, Hint, MailboxRow, MailRow, Provider, Tray, TrayRow, CodePopup }
 
-export enum Page { blocked, create, unlock, codes, add, edit, email, about }
+export enum Page { blocked, create, unlock, codes, add, edit, email, settings, about }
 
 // The ways to add an account, in the order of the tabs.
 export enum Method { picture, webcam, key }
@@ -316,6 +317,11 @@ export component AppWindow inherits Window {
     in property <bool> mail-offline;
     in property <string> mail-no-code;
 
+    in-out property <bool> popup-codes;
+    in-out property <bool> copy-codes;
+
+    callback open-settings;
+    callback save-settings;
     callback refresh-mail;
     callback dismiss-mail(int);
     callback open-email;
@@ -338,7 +344,7 @@ export component AppWindow inherits Window {
 
     keys := FocusScope {
         capture-key-pressed(event) => {
-            if (event.text == Key.Escape && !root.busy && (root.page == Page.add || root.page == Page.edit || root.page == Page.email)) {
+            if (event.text == Key.Escape && !root.busy && (root.page == Page.add || root.page == Page.edit || root.page == Page.email || root.page == Page.settings)) {
                 root.back();
                 return accept;
             }
@@ -404,6 +410,35 @@ export component AppWindow inherits Window {
             AboutSlint { height: 120px; }
         }
 
+        if root.page == Page.settings: VerticalLayout {
+            width: 100%;
+            height: 100%;
+            padding: 14px;
+            spacing: 14px;
+            alignment: start;
+            Title { text: "Settings"; back => { root.back(); } }
+            if root.error != "": Problem { text: root.error; }
+            Text { text: "When a code arrives by email"; font-weight: 600; color: Theme.text; }
+            Check {
+                label: "Show a notification";
+                text: "A small window in the corner of the screen shows the code, also while the app is in the tray.";
+                checked: root.popup-codes;
+                toggled => { root.popup-codes = !root.popup-codes; root.save-settings(); }
+            }
+            Check {
+                label: "Copy the code automatically";
+                text: "Then you only need to paste it. This replaces what you copied before, and other programs can read it for 30 seconds.";
+                checked: root.copy-codes;
+                toggled => { root.copy-codes = !root.copy-codes; root.save-settings(); }
+            }
+            Text {
+                text: root.mailboxes.length == 0 ? "These start working once you connect an email with the envelope button." : "Both work while the app is unlocked.";
+                font-size: 13px;
+                color: Theme.muted;
+                wrap: word-wrap;
+            }
+        }
+
         if root.page == Page.codes: VerticalLayout {
             width: 100%;
             height: 100%;
@@ -425,6 +460,11 @@ export component AppWindow inherits Window {
                     icon: @image-url("icons/mail.svg");
                     label: "Codes from email";
                     clicked => { root.open-email(); }
+                }
+                IconButton {
+                    icon: @image-url("icons/settings.svg");
+                    label: "Settings";
+                    clicked => { root.open-settings(); }
                 }
                 IconButton {
                     icon: @image-url("icons/lock.svg");
@@ -508,7 +548,7 @@ export component AppWindow inherits Window {
         }
 
         // Keeps the keyboard, so that Ctrl+V and Esc work while no text field has it.
-        if (root.page == Page.add && root.method != Method.key) || root.page == Page.email: FocusScope {
+        if (root.page == Page.add && root.method != Method.key) || root.page == Page.email || root.page == Page.settings: FocusScope {
             property <bool> adding: root.adding-mailbox;
             changed adding => { self.focus(); }
             width: 0px;

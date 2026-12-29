@@ -49,3 +49,7 @@ windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_
 
 [dev-dependencies]
 qrcode = { version = "0.15.0", default-features = false }
+
+[[example]]
+name = "emails"
+path = "training/emails.rs"

@@ -4,6 +4,7 @@
 
 mod code;
 mod imap;
+mod model;
 
 use imap::{Idle, Session};
 use mail_parser::{MessageParser, decoders::html::html_to_text};

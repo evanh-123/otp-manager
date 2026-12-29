@@ -33,6 +33,16 @@ pub struct Contents {
     /// Codes from email that were used or removed, so that they stay away.
     #[serde(default)]
     pub mail_done: Vec<MailDone>,
+    #[serde(default)]
+    pub settings: Settings,
+}
+
+/// What to do when a code arrives by email.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub popup: bool,
+    pub copy: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -173,6 +183,14 @@ impl Vault {
         self.change(|contents| contents.mailboxes.retain(|m| m.id != id))
     }
 
+    pub fn settings(&self) -> Settings {
+        self.contents.settings
+    }
+
+    pub fn set_settings(&mut self, settings: Settings) -> Result<(), String> {
+        self.change(|contents| contents.settings = settings)
+    }
+
     pub fn mail_done(&self) -> &[MailDone] {
         &self.contents.mail_done
     }
@@ -292,6 +310,9 @@ mod tests {
         vault.add_mail_done(vec![done(10)], 0).unwrap();
         vault.add_mail_done(vec![done(20)], 15).unwrap();
         assert!(Vault::open(&path, "correct horse").unwrap().mail_done() == [done(20)]);
+        assert_eq!(vault.settings(), Settings::default());
+        vault.set_settings(Settings { popup: true, copy: false }).unwrap();
+        assert_eq!(Vault::open(&path, "correct horse").unwrap().settings(), Settings { popup: true, copy: false });
         vault.remove_mailbox(reopened.mailboxes()[0].id).unwrap();
         assert!(vault.mailboxes().is_empty());
         let old: Contents = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();

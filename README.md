@@ -61,8 +61,13 @@ a one time code in it. It checks every 5 seconds, and the refresh button, F5 or 
 checks right away. Codes show for 15 minutes, or until
 30 seconds after you copy one. The X removes one right away. Only the inbox is read, so codes in
 spam or moved by a filter are missed. Nothing in the mailbox is changed, and email
-stays marked as unread. Finding a code is a judgement by the words around it, so it
-can miss one or pick a wrong number.
+stays marked as unread. A small neural network finds the
+code. It is part of the app and runs on the processor, so no email leaves the PC. It can
+miss a code or pick a wrong number. `training/` has how it was made and tested.
+
+The settings (the button with the sliders) can show a notification when a code arrives, and
+copy it right away. Both start switched off. On Linux, the notification can take the
+keyboard for a moment, depending on the desktop.
 
 ## Clock
 

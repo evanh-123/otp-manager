@@ -13,7 +13,7 @@ codes, and only if you connect a mailbox.
 **Windows 10 or 11.** Install Rust from https://rustup.rs and accept the Visual
 Studio C++ build tools it offers. Then, in this folder:
 
-    cargo build --release
+    cargo build --locked --release
 
 The app is `target\release\otp-manager.exe`. It needs no installer. The N editions
 of Windows need Microsoft's free Media Feature Pack first, for the webcam.
@@ -27,7 +27,7 @@ on X11 and Wayland.
 
     sudo apt install gcc-mingw-w64-x86-64
     rustup target add x86_64-pc-windows-gnu
-    cargo build --release --target x86_64-pc-windows-gnu
+    cargo build --locked --release --target x86_64-pc-windows-gnu
 
 `cargo test` runs the RFC 6238 vectors, link parsing, vault and email code tests.
 

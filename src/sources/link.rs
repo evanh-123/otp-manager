@@ -1,14 +1,15 @@
 //! `otpauth://totp/...` links, the text inside most setup QR codes.
 //! Format: https://github.com/google/google-authenticator/wiki/Key-Uri-Format
 
-use super::NewAccount;
+use super::{NewAccount, label};
 use crate::otp::{Algorithm, normalise_secret};
 use percent_encoding::percent_decode_str;
 use zeroize::Zeroizing;
 
 pub fn is_link(text: &str) -> bool {
-    let text = text.trim_start().as_bytes();
-    text.len() >= 7 && text[..7].eq_ignore_ascii_case(b"otpauth")
+    // Not only "otpauth", because a setup key could start with those letters.
+    let start = |start: &str| text.trim_start().get(..start.len()).is_some_and(|text| text.eq_ignore_ascii_case(start));
+    start("otpauth://") || start("otpauth-migration://")
 }
 
 pub fn parse(text: &str) -> Result<NewAccount, String> {
@@ -21,15 +22,15 @@ pub fn parse(text: &str) -> Result<NewAccount, String> {
         return Err(bad());
     }
     let (path, query) = rest.split_once('?').ok_or_else(bad)?;
-    let (kind, label) = path.split_once('/').unwrap_or((path, ""));
+    let (kind, label_text) = path.split_once('/').unwrap_or((path, ""));
     if !kind.eq_ignore_ascii_case("totp") {
         return Err("Only time based codes are supported, and that link is for a counter based one.".into());
     }
 
-    let label = decode(label)?;
-    let (mut issuer, name) = match label.split_once(':') {
+    let title = decode(label_text)?;
+    let (mut issuer, name) = match title.split_once(':') {
         Some((issuer, name)) => (issuer.trim().to_string(), name.trim().to_string()),
-        None => (String::new(), label.trim().to_string()),
+        None => (String::new(), title.trim().to_string()),
     };
     let mut account = NewAccount {
         issuer: String::new(),
@@ -39,9 +40,18 @@ pub fn parse(text: &str) -> Result<NewAccount, String> {
         digits: 6,
         period: 30,
     };
+    let mut seen = Vec::new();
     for pair in query.split('#').next().unwrap_or("").split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match key.to_ascii_lowercase().as_str() {
+        let key = key.to_ascii_lowercase();
+        // With two secrets, another app could show other codes for the same link.
+        if ["secret", "digits", "period", "algorithm"].contains(&key.as_str()) {
+            if seen.contains(&key) {
+                return Err(bad());
+            }
+            seen.push(key.clone());
+        }
+        match key.as_str() {
             "secret" => account.secret = normalise_secret(&Zeroizing::new(decode(value)?)),
             // Some sites encode the spaces in their own name as plus signs.
             "issuer" => issuer = decode(&value.replace('+', " "))?.trim().to_string(),
@@ -52,13 +62,14 @@ pub fn parse(text: &str) -> Result<NewAccount, String> {
                     "SHA1" => Algorithm::Sha1,
                     "SHA256" => Algorithm::Sha256,
                     "SHA512" => Algorithm::Sha512,
-                    _ => return Err(format!("The algorithm {value} is not supported.")),
+                    _ => return Err("The algorithm in that link is not supported.".into()),
                 }
             }
             _ => {}
         }
     }
-    account.issuer = issuer;
+    account.issuer = label(&issuer);
+    account.name = label(&account.name);
     account.check()?;
     Ok(account)
 }
@@ -99,11 +110,12 @@ mod tests {
             "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&period=0",
             "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=7",
             "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&algorithm=MD5",
+            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&secret=MZXW6YTB",
             "otpauth://totp/%ff?secret=JBSWY3DPEHPK3PXP",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert!(parse("otpauth-migration://offline?data=AA").unwrap_err().contains("Google Authenticator"));
-        assert!(!is_link("ótpauth") && !is_link("JBSWY3DP"));
+        assert!(!is_link("ótpauth") && !is_link("JBSWY3DP") && !is_link("OTPAUTH2JBSWY3DP"));
     }
 }

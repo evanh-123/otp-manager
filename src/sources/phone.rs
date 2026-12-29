@@ -5,7 +5,7 @@
 //! protobuf message with several accounts. A large export is split over several
 //! QR codes, which share an id and each say which part they are.
 
-use super::{NewAccount, link};
+use super::{NewAccount, label, link};
 use crate::otp::{Algorithm, encode_secret};
 use base64::Engine;
 use base64::alphabet;
@@ -188,7 +188,7 @@ impl Export {
 impl Entry {
     fn parse(bytes: &[u8]) -> Option<Self> {
         let mut entry = Self::default();
-        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+        let text = |bytes: &[u8]| label(&String::from_utf8_lossy(bytes));
         for field in Fields(bytes) {
             match field? {
                 (1, Value::Bytes(secret)) => entry.secret = Zeroizing::new(secret.to_vec()),
@@ -212,14 +212,16 @@ impl Entry {
         {
             (issuer, name) = (if issuer.is_empty() { before.trim().into() } else { issuer }, after.trim().into());
         }
-        let label = match (issuer.as_str(), name.as_str()) {
+        let title = match (issuer.as_str(), name.as_str()) {
             ("", "") => "Unnamed account".to_string(),
             ("", only) | (only, "") => only.to_string(),
             (issuer, name) => format!("{issuer}, {name}"),
         };
-        let skip = |reason: &str| (label.clone(), reason.to_string());
-        if self.kind == 1 {
-            return Err(skip("counter based codes are not supported"));
+        let skip = |reason: &str| (title.clone(), reason.to_string());
+        match self.kind {
+            0 | 2 => {}
+            1 => return Err(skip("counter based codes are not supported")),
+            _ => return Err(skip("its kind of code is not supported")),
         }
         let algorithm = match self.algorithm {
             0 | 1 => Algorithm::Sha1,
@@ -344,6 +346,7 @@ mod tests {
                 entry(b"secret three", "old", "Counter", [1, 1, 1]),
                 entry(b"secret four", "weak", "", [4, 1, 2]),
                 entry(b"", "empty", "", [1, 1, 2]),
+                entry(b"secret five", "odd", "", [1, 1, 3]),
                 entry(b"secret one", "same again", "", [1, 1, 2]),
             ],
             1,
@@ -356,7 +359,7 @@ mod tests {
         assert_eq!(names, [("GitHub", "sam"), ("Bank", "sam")]);
         assert_eq!((import.accounts[1].algorithm, import.accounts[1].digits), (Algorithm::Sha512, 8));
         let skipped: Vec<_> = import.skipped.iter().map(|(label, _)| label.as_str()).collect();
-        assert_eq!(skipped, ["Counter, old", "weak", "empty"]);
+        assert_eq!(skipped, ["Counter, old", "weak", "empty", "odd"]);
         assert!(import.missing().is_empty());
     }
 

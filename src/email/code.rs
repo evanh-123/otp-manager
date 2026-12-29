@@ -292,7 +292,8 @@ pub fn clean(text: &str) -> String {
             | '\u{34f}'
             | '\u{61c}'
             | '\u{200b}'..='\u{200f}'
-            | '\u{2060}'..='\u{2064}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
             | '\u{feff}'
             | '\r' => {}
             '\u{ff10}'..='\u{ff19}' => plain.push((b'0' + (c as u32 - 0xff10) as u8) as char),

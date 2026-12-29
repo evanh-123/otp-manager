@@ -6,6 +6,7 @@ mod code;
 mod imap;
 mod model;
 
+use crate::sources::visible;
 use imap::{Idle, Session};
 use mail_parser::{MessageParser, decoders::html::html_to_text};
 use serde::{Deserialize, Serialize};
@@ -112,7 +113,7 @@ pub fn watch(mailbox: Mailbox, mut handle: impl FnMut(Event) + Send + 'static) -
             let Err(problem) = result else { continue };
             match problem {
                 Problem::Refused(_) => return handle(Event::Refused),
-                Problem::Unreachable(reason) => handle(Event::Waiting(reason)),
+                Problem::Unreachable(reason) => handle(Event::Waiting(said_by_server(&reason))),
             }
             let seconds = RETRY[usize::min(failures, RETRY.len() - 1)];
             failures += 1;
@@ -126,14 +127,14 @@ pub fn watch(mailbox: Mailbox, mut handle: impl FnMut(Event) + Send + 'static) -
 
 /// Signs in once, to check what someone typed. Takes up to a minute if nothing answers.
 pub fn check(mailbox: &Mailbox) -> Result<(), String> {
-    let result = sign_in(mailbox, |_| {}).and_then(|mut session| {
+    let result = sign_in(mailbox, |_| true).and_then(|mut session| {
         session.open()?;
         session.logout();
         Ok(())
     });
     result.map_err(|problem| match problem {
         Problem::Refused(answer) => refused_text(mailbox, &answer),
-        Problem::Unreachable(reason) => format!("{} could not be reached: {reason}", mailbox.server),
+        Problem::Unreachable(reason) => format!("{} could not be reached: {}", mailbox.server, said_by_server(&reason)),
     })
 }
 
@@ -157,7 +158,7 @@ fn refused_text(mailbox: &Mailbox, answer: &str) -> String {
         server => {
             // Leaves out the parts that are for programs, as in "NO [AUTHENTICATIONFAILED] Wrong password".
             let said = answer.split_once("] ").map_or(answer, |(_, said)| said).trim_start_matches("NO ");
-            format!("{server} did not accept that address and password. It said: {said}")
+            format!("{server} did not accept that address and password. It said: {}", said_by_server(said))
         }
     }
 }
@@ -180,7 +181,7 @@ pub fn is_microsoft(address: &str) -> bool {
     ["outlook.", "hotmail.", "live.", "msn."].iter().any(|start| domain.starts_with(start))
 }
 
-fn sign_in(mailbox: &Mailbox, connected: impl Fn(&TcpStream)) -> Result<Session, Problem> {
+fn sign_in(mailbox: &Mailbox, connected: impl Fn(&TcpStream) -> bool) -> Result<Session, Problem> {
     // Apple wants the name without its domain, and for some accounts the whole address.
     let short = mailbox.address.split('@').next().filter(|_| mailbox.server == "imap.mail.me.com");
     let mut result = Err(Problem::Unreachable(String::new()));
@@ -217,6 +218,8 @@ impl Watcher {
             if let Ok(mut slot) = self.connection.lock() {
                 *slot = connection.try_clone().ok();
             }
+            // Locked while connecting, so the password should not be sent any more.
+            self.signal(Duration::ZERO) != Signal::Stop
         })?;
         let gmail = session.is_gmail()?;
         let opened = session.open()?;
@@ -234,7 +237,7 @@ impl Watcher {
                             let promotion = gmail && session.is_promotion(arrival.uid)?;
                             Event::Code(Code { promotion, ..code })
                         }
-                        None => Event::NoCode(arrival.arrived.max(0) as u64, subject(&message)),
+                        None => Event::NoCode((arrival.arrived.max(0) as u64).min(now()), subject(&message)),
                     });
                 }
             }
@@ -271,13 +274,21 @@ impl Watcher {
 }
 
 fn is_recent(arrived: i64) -> bool {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    arrived > now.saturating_sub(LIFETIME).as_secs() as i64
+    arrived > now().saturating_sub(LIFETIME.as_secs()) as i64
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
 /// One line, whatever the sender put in there.
 fn line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect()
+    visible(text).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect()
+}
+
+/// A server can say anything, of any length.
+fn said_by_server(text: &str) -> String {
+    visible(text).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
 }
 
 fn subject(message: &[u8]) -> String {
@@ -301,7 +312,8 @@ fn read(message: &[u8], id: (u32, u32), arrived: i64) -> Option<Code> {
         code,
         service: line(service),
         sender: line(&sender),
-        arrived: arrived.max(0) as u64,
+        // A date in the future would keep the code on screen until then.
+        arrived: (arrived.max(0) as u64).min(now()),
         promotion: false,
     })
 }

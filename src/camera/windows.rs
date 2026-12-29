@@ -159,7 +159,8 @@ impl Reader {
             let buffer = sample.ConvertToContiguousBuffer()?;
             let (mut start, mut length) = (std::ptr::null_mut(), 0);
             buffer.Lock(&mut start, None, Some(&mut length))?;
-            let picture = self.copy(std::slice::from_raw_parts(start, length as usize));
+            let picture =
+                if start.is_null() { None } else { self.copy(std::slice::from_raw_parts(start, length as usize)) };
             buffer.Unlock()?;
             Ok(picture)
         }
@@ -222,6 +223,9 @@ unsafe fn devices() -> WinResult<Vec<IMFActivate>> {
         wanted.SetGUID(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)?;
         let (mut list, mut count) = (std::ptr::null_mut(), 0);
         MFEnumDeviceSources(&wanted, &mut list, &mut count)?;
+        if list.is_null() {
+            return Ok(Vec::new());
+        }
         // Moves each device out of the list, then frees the list itself.
         let devices = (0..count as usize).filter_map(|at| list.add(at).read()).collect();
         CoTaskMemFree(Some(list as *const c_void));

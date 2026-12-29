@@ -1,1 +1,3 @@
 /target
+*.otp
+/test-video-frame.png

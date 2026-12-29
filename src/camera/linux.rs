@@ -96,7 +96,7 @@ fn failed(e: impl std::fmt::Display) -> String {
 /// Two pixels share four bytes: brightness, blue, brightness, red.
 fn yuyv(bytes: &[u8], width: u32, height: u32, stride: usize) -> Option<RgbImage> {
     let stride = stride.max(width as usize * 2);
-    if width % 2 != 0 || bytes.len() < stride * height as usize {
+    if !width.is_multiple_of(2) || bytes.len() < stride * height as usize {
         return None;
     }
     Some(RgbImage::from_fn(width, height, |x, y| {

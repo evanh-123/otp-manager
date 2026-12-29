@@ -30,6 +30,17 @@ pub struct Contents {
     /// Missing in vaults from before the app could read email.
     #[serde(default)]
     pub mailboxes: Vec<Mailbox>,
+    /// Codes from email that were used or removed, so that they stay away.
+    #[serde(default)]
+    pub mail_done: Vec<MailDone>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailDone {
+    pub mailbox: i32,
+    pub message: (u32, u32),
+    /// When the email arrived, in Unix time.
+    pub arrived: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -162,6 +173,18 @@ impl Vault {
         self.change(|contents| contents.mailboxes.retain(|m| m.id != id))
     }
 
+    pub fn mail_done(&self) -> &[MailDone] {
+        &self.contents.mail_done
+    }
+
+    /// Remembers these, and forgets what arrived before `oldest`.
+    pub fn add_mail_done(&mut self, done: Vec<MailDone>, oldest: u64) -> Result<(), String> {
+        self.change(|contents| {
+            contents.mail_done.extend(done);
+            contents.mail_done.retain(|done| done.arrived >= oldest);
+        })
+    }
+
     /// Saves first and only then changes what is in memory, so that a failed
     /// save never leaves the window showing something the file does not have.
     fn change(&mut self, edit: impl FnOnce(&mut Contents)) -> Result<(), String> {
@@ -265,6 +288,10 @@ mod tests {
         vault.add_mailbox(mailbox("new")).unwrap();
         let reopened = Vault::open(&path, "correct horse").unwrap();
         assert_eq!(reopened.mailboxes().iter().map(|m| m.password.as_str()).collect::<Vec<_>>(), ["new"]);
+        let done = |arrived| MailDone { mailbox: 2, message: (7, arrived as u32), arrived };
+        vault.add_mail_done(vec![done(10)], 0).unwrap();
+        vault.add_mail_done(vec![done(20)], 15).unwrap();
+        assert!(Vault::open(&path, "correct horse").unwrap().mail_done() == [done(20)]);
         vault.remove_mailbox(reopened.mailboxes()[0].id).unwrap();
         assert!(vault.mailboxes().is_empty());
         let old: Contents = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();

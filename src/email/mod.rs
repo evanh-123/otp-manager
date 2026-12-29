@@ -53,11 +53,13 @@ pub struct Code {
 pub enum Event {
     Watching,
     Code(Code),
+    /// A new email without a code that could be found: when it arrived, and its subject.
+    NoCode(u64, String),
     /// Lost for now, and being tried again.
     Waiting(String),
     /// Given up.
     Refused,
-    /// What `Running::check` asked for is done.
+    /// Went through the email there is.
     Checked,
 }
 
@@ -100,10 +102,11 @@ pub fn watch(mailbox: Mailbox, mut handle: impl FnMut(Event) + Send + 'static) -
     std::thread::spawn(move || {
         let mut failures = 0;
         loop {
-            let problem = watcher.run(&mut handle, &mut failures);
+            let result = watcher.run(&mut handle, &mut failures);
             if watcher.signal(Duration::ZERO) == Signal::Stop {
                 return;
             }
+            let Err(problem) = result else { continue };
             match problem {
                 Problem::Refused(_) => return handle(Event::Refused),
                 Problem::Unreachable(reason) => handle(Event::Waiting(reason)),
@@ -204,15 +207,9 @@ impl Watcher {
         }
     }
 
-    /// Watches until something goes wrong.
-    fn run(&self, handle: &mut impl FnMut(Event), failures: &mut usize) -> Problem {
-        match self.try_run(handle, failures) {
-            Ok(()) => Problem::Unreachable("stopped".into()),
-            Err(problem) => problem,
-        }
-    }
-
-    fn try_run(&self, handle: &mut impl FnMut(Event), failures: &mut usize) -> Result<(), Problem> {
+    /// Watches until something goes wrong, or until there is a signal. A check that someone
+    /// asks for starts over with a new connection, so that nothing old can be in the way.
+    fn run(&self, handle: &mut impl FnMut(Event), failures: &mut usize) -> Result<(), Problem> {
         let mut session = sign_in(&self.mailbox, |connection| {
             if let Ok(mut slot) = self.connection.lock() {
                 *slot = connection.try_clone().ok();
@@ -225,18 +222,16 @@ impl Watcher {
         handle(Event::Watching);
         let mut new = recent;
         let mut can_idle = true;
-        let mut checked = false;
         loop {
             for arrival in new.iter().filter(|arrival| is_recent(arrival.arrived)) {
-                if let Some(message) = session.message(arrival.uid)?
-                    && let Some(code) = read(&message, (opened.validity, arrival.uid), arrival.arrived)
-                {
-                    handle(Event::Code(code));
+                if let Some(message) = session.message(arrival.uid)? {
+                    handle(match read(&message, (opened.validity, arrival.uid), arrival.arrived) {
+                        Some(code) => Event::Code(code),
+                        None => Event::NoCode(arrival.arrived.max(0) as u64, subject(&message)),
+                    });
                 }
             }
-            if std::mem::take(&mut checked) {
-                handle(Event::Checked);
-            }
+            handle(Event::Checked);
             loop {
                 let mut signal = self.signal(if can_idle { Duration::ZERO } else { CHECK });
                 let mut idle = Idle::Quiet;
@@ -247,19 +242,18 @@ impl Watcher {
                     })?;
                     can_idle = idle != Idle::Unsupported;
                 }
-                if signal == Signal::Stop {
+                if signal != Signal::None {
                     session.logout();
                     return Ok(());
                 }
                 if idle == Idle::NewMail {
                     break;
                 }
-                let now = session.open()?;
+                let now = session.open_again()?;
                 if now.validity != opened.validity {
                     return Err(Problem::Unreachable("the server renumbered the inbox".into()));
                 }
-                checked = signal == Signal::Check;
-                if checked || now.next.is_none_or(|next| next > last.saturating_add(1)) {
+                if now.next.is_none_or(|next| next > last.saturating_add(1)) {
                     break;
                 }
             }
@@ -274,6 +268,16 @@ fn is_recent(arrived: i64) -> bool {
     arrived > now.saturating_sub(LIFETIME).as_secs() as i64
 }
 
+/// One line, whatever the sender put in there.
+fn line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect()
+}
+
+fn subject(message: &[u8]) -> String {
+    let message = MessageParser::default().parse(message);
+    message.and_then(|message| message.subject().map(line)).unwrap_or_default()
+}
+
 fn read(message: &[u8], id: (u32, u32), arrived: i64) -> Option<Code> {
     let message = MessageParser::default().parse(message)?;
     let subject = message.subject().unwrap_or_default();
@@ -285,8 +289,6 @@ fn read(message: &[u8], id: (u32, u32), arrived: i64) -> Option<Code> {
     let domain = sender.rsplit('@').next().unwrap_or_default();
     let service = from.and_then(|from| from.name()).map(str::trim).filter(|name| !name.is_empty()).unwrap_or(domain);
     let service = if service.is_empty() { "Unknown sender" } else { service };
-    // One line, whatever the sender put in there.
-    let line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
     Some(Code { message: id, code, service: line(service), sender: line(&sender), arrived: arrived.max(0) as u64 })
 }
 

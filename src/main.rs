@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use vault::{OpenError, Vault};
+use vault::{MailDone, OpenError, Vault};
 use zeroize::Zeroizing;
 
 slint::include_modules!();
@@ -69,6 +69,8 @@ struct Watch {
     status: Status,
     /// Whether it was asked to look for new email right now.
     checking: bool,
+    /// The newest email without a code: when it arrived, and its subject.
+    no_code: Option<(u64, String)>,
     running: email::Running,
 }
 
@@ -603,7 +605,7 @@ impl App {
                 let _ =
                     slint::invoke_from_event_loop(move || with_app(|app, window| app.mail_event(window, id, event)));
             });
-            self.watches.push(Watch { id, status: Status::Connecting, checking: false, running });
+            self.watches.push(Watch { id, status: Status::Connecting, checking: false, no_code: None, running });
         }
         self.show_mail(window);
     }
@@ -611,18 +613,28 @@ impl App {
     fn mail_event(&mut self, window: &AppWindow, id: i32, event: email::Event) {
         // A watch that has just been stopped can still have sent something.
         let Some(watch) = self.watches.iter_mut().find(|watch| watch.id == id) else { return };
-        if !matches!(event, email::Event::Code(_)) {
-            watch.checking = false;
-        }
         match event {
-            email::Event::Checked => {}
+            email::Event::Checked => watch.checking = false,
+            email::Event::NoCode(arrived, subject) => {
+                if watch.no_code.as_ref().is_none_or(|(latest, _)| arrived >= *latest) {
+                    watch.no_code = Some((arrived, subject));
+                }
+            }
             email::Event::Watching => watch.status = Status::Watching,
-            email::Event::Waiting(reason) => watch.status = Status::Waiting(reason),
-            email::Event::Refused => watch.status = Status::Refused,
+            email::Event::Waiting(reason) => {
+                watch.checking = false;
+                watch.status = Status::Waiting(reason);
+            }
+            email::Event::Refused => {
+                watch.checking = false;
+                watch.status = Status::Refused;
+            }
             email::Event::Code(found) => {
                 let shown =
                     self.mail_codes.iter().any(|mail| mail.mailbox == id && mail.found.message == found.message);
-                if shown || self.mail_done.contains(&(id, found.message)) {
+                let saved = self.vault.iter().flat_map(|vault| vault.mail_done());
+                let done = saved.map(|done| (done.mailbox, done.message)).chain(self.mail_done.iter().copied());
+                if shown || done.into_iter().any(|done| done == (id, found.message)) {
                     return;
                 }
                 self.last_mail_id -= 1;
@@ -655,8 +667,20 @@ impl App {
     /// Shows the codes from email and the state of each mailbox, and drops old codes.
     fn show_mail(&mut self, window: &AppWindow) {
         let now = unix_time().as_secs();
+        let oldest = now.saturating_sub(email::LIFETIME.as_secs());
+        let mut done = Vec::new();
         for mail in self.mail_codes.extract_if(.., |mail| mail.until <= now) {
             self.mail_done.push((mail.mailbox, mail.found.message));
+            // Older ones are not shown again anyway.
+            if mail.found.arrived >= oldest {
+                done.push(MailDone { mailbox: mail.mailbox, message: mail.found.message, arrived: mail.found.arrived });
+            }
+        }
+        if !done.is_empty()
+            && let Some(vault) = &mut self.vault
+        {
+            // If this fails, the code is only back after a restart.
+            let _ = vault.add_mail_done(done, oldest);
         }
         let rows: Vec<_> = self
             .mail_codes
@@ -697,6 +721,16 @@ impl App {
                 Some(MailboxRow { id: watch.id, address: mailbox.address.as_str().into(), status, problem })
             })
             .collect();
+        let newest = self.watches.iter().filter_map(|watch| watch.no_code.as_ref()).max_by_key(|(arrived, _)| *arrived);
+        let newest = newest.filter(|(arrived, _)| {
+            arrived + email::LIFETIME.as_secs() > now
+                && self.mail_codes.first().is_none_or(|mail| mail.found.arrived < *arrived)
+        });
+        window.set_mail_no_code(match newest {
+            Some((_, subject)) if subject.is_empty() => "No code found in the newest email".into(),
+            Some((_, subject)) => slint::format!("No code found in “{subject}”"),
+            None => Default::default(),
+        });
         window.set_mail_offline(self.watches.iter().any(|watch| matches!(watch.status, Status::Waiting(_))));
         window.set_mail_checking(
             self.watches.iter().any(|watch| watch.checking || matches!(watch.status, Status::Connecting)),

@@ -1,10 +1,14 @@
 //! Finds the one time code in an email. Every service writes these differently, so
 //! nothing here knows any service. Everything that could be a code gets points for
-//! what stands around it, and the best one wins if it has enough.
+//! what stands around it. The small neural network in `model.rs` sees those points and
+//! the words, and decides.
 
+use super::model::{self, Features, Place};
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// A number this far down an email is hardly the code.
+const MOST: usize = 300;
 /// Fewer points than this, and there is no code in the email.
 const ENOUGH: i32 = 5;
 
@@ -69,7 +73,7 @@ static MEETING: LazyLock<Regex> = LazyLock::new(|| regex(r"meeting id|webinar id
 /// Digits together, in two or three groups, or one by one; or letters with digits.
 static CANDIDATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"[0-9](?:[ \n]{1,3}[0-9]){3,7}|(?:[A-Z]{1,3}-)?[0-9]{4,8}|[0-9]{3,4}[ \-–][0-9]{3,4}|[0-9]{2}[ \-][0-9]{2}[ \-][0-9]{2}",
+        r"[0-9](?:[ \n]{1,3}[0-9]){3,7}|[0-9]{3,4}[ \-–][0-9]{3,4}(?-u:\b)|(?:[A-Z]{1,3}-)?[0-9]{4,8}(?-u:\b)|[0-9]{2}[ \-][0-9]{2}[ \-][0-9]{2}",
         r"|[A-Z0-9]{3,5}-[A-Z0-9]{3,5}|[A-Z0-9]{5,10}",
     ))
     .expect("the pattern is valid")
@@ -80,32 +84,69 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(&format!("(?i){pattern}")).expect("the pattern is valid")
 }
 
+/// A number that could be a code.
+pub struct Candidate {
+    pub code: String,
+    pub points: i32,
+    pub features: Features,
+}
+
 /// The code, ready to paste, or `None` if the email has none.
 pub fn find(subject: &str, text: &str) -> Option<String> {
     let (subject, text) = (clean(subject), clean(text));
-    // Nothing but a number, as in a test that someone sends to themselves.
-    let only = if text.trim().is_empty() { subject.trim() } else { text.trim() };
-    if CANDIDATE.find(only).is_some_and(|found| found.len() == only.len())
-        && only.starts_with(|c: char| c.is_ascii_digit())
-    {
-        return Some(tidy(only));
+    if let Some(code) = only_number(&subject, &text) {
+        return Some(code);
+    }
+    let candidates = candidates(&subject, &text).into_iter().map(|found| (model::score(&found.features), found.code));
+    candidates.filter(|(score, _)| *score > 0.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, code)| code)
+}
+
+/// The same by points only, to compare with.
+#[allow(dead_code)]
+pub fn find_by_points(subject: &str, text: &str) -> Option<String> {
+    let (subject, text) = (clean(subject), clean(text));
+    if let Some(code) = only_number(&subject, &text) {
+        return Some(code);
     }
     let whole = format!("{subject}\n{text}");
     if !(STRONG.is_match(&whole) || CODE_WORD.is_match(&whole)) || MEETING.is_match(&whole) {
         return None;
     }
-    let mail = Mail { signing_in: STRONG.is_match(&whole), elsewhere: ELSEWHERE.is_match(&whole) };
-    let mut best: Option<(i32, String)> = None;
-    for (at, mut points, code) in mail.candidates(&whole) {
-        if at < subject.len() {
-            // Many services put the code in the subject and again in the text.
-            points += if text.contains(&code) { 3 } else { 1 };
-        }
-        if best.as_ref().is_none_or(|(most, _)| points > *most) {
-            best = Some((points, code));
+    let mut best: Option<Candidate> = None;
+    for found in candidates(&subject, &text) {
+        if best.as_ref().is_none_or(|best| found.points > best.points) {
+            best = Some(found);
         }
     }
-    best.filter(|(points, _)| *points >= ENOUGH).map(|(_, code)| code)
+    best.filter(|best| best.points >= ENOUGH).map(|best| best.code)
+}
+
+/// Nothing but a number, as in a test that someone sends to themselves.
+fn only_number(subject: &str, text: &str) -> Option<String> {
+    let only = if text.trim().is_empty() { subject.trim() } else { text.trim() };
+    let whole = CANDIDATE.find(only).is_some_and(|found| found.len() == only.len());
+    (whole && only.starts_with(|c: char| c.is_ascii_digit())).then(|| tidy(only))
+}
+
+/// Every number that could be a code, from text that went through `clean`.
+pub fn candidates(subject: &str, text: &str) -> Vec<Candidate> {
+    let whole = format!("{subject}\n{text}");
+    let mail = Mail { signing_in: STRONG.is_match(&whole), elsewhere: ELSEWHERE.is_match(&whole) };
+    let found = mail.candidates(&whole);
+    let mut codes: Vec<_> = found.iter().map(|(_, _, code)| tidy(code)).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    let others = codes.len();
+    let candidate = |(at, mut points, code): (usize, i32, &str)| {
+        let tidy = tidy(code);
+        if at < subject.len() {
+            // Many services put the code in the subject and again in the text.
+            points += if text.contains(code) || text.contains(&tidy) { 3 } else { 1 };
+        }
+        let features = model::features(&Place { subject, whole: &whole, at, code, points, others });
+        Candidate { code: tidy, points, features }
+    };
+    found.into_iter().map(candidate).collect()
 }
 
 struct Mail {
@@ -115,15 +156,17 @@ struct Mail {
 
 impl Mail {
     /// Where each possible code is, its points, and the code.
-    fn candidates(&self, text: &str) -> Vec<(usize, i32, String)> {
+    fn candidates<'a>(&self, text: &'a str) -> Vec<(usize, i32, &'a str)> {
         let mut found = Vec::new();
         let mut from = 0;
-        while let Some(at) = CANDIDATE.find_at(text, from) {
+        while found.len() < MOST
+            && let Some(at) = CANDIDATE.find_at(text, from)
+        {
             let (before, after) = (&text[..at.start()], &text[at.end()..]);
             if stands_alone(before, after) {
                 from = at.end();
                 if let Some(points) = self.points(before, at.as_str(), after) {
-                    found.push((at.start(), points, tidy(at.as_str())));
+                    found.push((at.start(), points, at.as_str()));
                 }
             } else {
                 // Skips the rest of the longer word or number that this is part of.
@@ -232,7 +275,7 @@ fn tidy(code: &str) -> String {
 
 /// Drops links and addresses, and the invisible characters that some services put
 /// between the digits.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

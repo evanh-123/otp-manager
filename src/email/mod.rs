@@ -310,6 +310,20 @@ fn read(message: &[u8], id: (u32, u32), arrived: i64) -> Option<Code> {
 mod tests {
     use super::*;
 
+    /// Anyone can send an email, so none may crash the app.
+    #[test]
+    fn long_empty_start_is_no_crash() {
+        for (kind, gap) in
+            [("plain", " "), ("plain", "\r\n"), ("plain", "\u{a0}"), ("html", "<br>"), ("html", "&nbsp;")]
+        {
+            let mail = format!(
+                "From: a@b.example\r\nContent-Type: text/{kind}; charset=utf-8\r\n\r\n{}\r\nYour code is 482913\r\n",
+                gap.repeat(3500)
+            );
+            assert_eq!(read(mail.as_bytes(), (1, 1), 0).unwrap().code, "482913", "{kind} {gap:?}");
+        }
+    }
+
     #[test]
     fn reads_whole_messages() {
         let message = concat!(

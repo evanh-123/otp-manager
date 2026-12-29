@@ -98,8 +98,9 @@ pub fn features(place: &Place) -> Features {
     let (left, right) = (words(&before[from..]), words(&after[..to]));
     near(0, &left.iter().rev().take(12).map(String::as_str).collect::<Vec<_>>(), &mut features[0]);
     near(1, &right.iter().take(9).map(String::as_str).collect::<Vec<_>>(), &mut features[1]);
-    for (part, text, most) in [(2, place.subject, 30), (3, start_of_mail, 250)] {
-        for word in words(text).iter().take(most) {
+    let (subject, start_words) = (words(place.subject), words(start_of_mail));
+    for (part, words, most) in [(2, &subject, 30), (3, &start_words, 250)] {
+        for word in words.iter().take(most) {
             features[part].extend([hash(part, 0, &[word]), hash(part, 1, &[start(word)])]);
         }
         features[part].sort_unstable();
@@ -122,7 +123,8 @@ pub fn features(place: &Place) -> Features {
     look(6, place.others.min(6));
     look(7, usize::from(place.code.contains('-')) + 2 * usize::from(place.code.contains(' ')));
     look(8, (place.points + 12).clamp(0, 26) as usize / 2);
-    look(9, words(start_of_mail).len().min(255).ilog2() as usize);
+    // An email can start with nothing but thousands of spaces, and then there are no words.
+    look(9, start_words.len().clamp(1, 255).ilog2() as usize);
     features
 }
 

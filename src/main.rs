@@ -9,17 +9,17 @@ mod vault;
 use arboard::Clipboard;
 use image::{DynamicImage, RgbImage, RgbaImage, imageops};
 use otp::Algorithm;
-use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use sources::{NewAccount, aim, link, phone};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use vault::{MailDone, OpenError, Vault};
+use vault::{MailDone, OpenError, Settings, Vault};
 use zeroize::Zeroizing;
 
 slint::include_modules!();
@@ -27,6 +27,11 @@ slint::include_modules!();
 const MIN_PASSWORD: usize = 4;
 const COPIED_LABEL: Duration = Duration::from_millis(1500);
 const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(30);
+
+/// How long the notification for a new code stays.
+const POPUP: Duration = Duration::from_secs(12);
+/// Only this new, an email code is announced. After a pause, older ones can come in too.
+const NEWS: u64 = 3 * 60;
 
 /// A second copy leaves this file in the data folder to ask the first to show itself.
 const SHOW_FILE: &str = "show";
@@ -60,6 +65,8 @@ struct App {
     tick: Timer,
     copied_timer: Timer,
     clipboard_timer: Timer,
+    popup: Option<CodePopup>,
+    popup_timer: Timer,
     _show_timer: Timer,
 }
 
@@ -67,6 +74,8 @@ struct App {
 struct Watch {
     id: i32,
     status: Status,
+    /// Whether it went through the email that was there already.
+    ready: bool,
     /// Whether it was asked to look for new email right now.
     checking: bool,
     /// The newest email without a code: when it arrived, and its subject.
@@ -94,6 +103,8 @@ struct MailCode {
 const MAIL_ROWS: usize = 2;
 
 thread_local! {
+    /// Tells the window hook that the next window is a notification.
+    static MAKING_POPUP: Cell<bool> = const { Cell::new(false) };
     /// Lives on the window's thread, so that the password thread can hand its
     /// result back without sharing any of this.
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -111,6 +122,7 @@ fn with_app(work: impl FnOnce(&mut App, &AppWindow)) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    slint::BackendSelector::new().with_winit_window_attributes_hook(window_attributes).select()?;
     let (folder, _lock) = match prepare_folder() {
         // The lock is held until the end: two running copies would overwrite each
         // other's saves.
@@ -142,6 +154,46 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     window.show()?;
     slint::run_event_loop()
+}
+
+/// A notification must not take the keyboard away from what someone is typing into.
+fn window_attributes(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    if !MAKING_POPUP.get() {
+        return attributes;
+    }
+    let attributes = attributes
+        .with_active(false)
+        .with_decorations(false)
+        .with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    #[cfg(windows)]
+    let attributes = winit::platform::windows::WindowAttributesExtWindows::with_skip_taskbar(attributes, true);
+    #[cfg(target_os = "linux")]
+    let attributes = winit::platform::x11::WindowAttributesExtX11::with_x11_window_type(
+        attributes,
+        vec![winit::platform::x11::WindowType::Notification],
+    );
+    attributes
+}
+
+/// The right and bottom edge of the free part of the main screen, in pixels.
+#[cfg(windows)]
+fn screen_corner(_: &AppWindow) -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+    let mut area = RECT::default();
+    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut area).cast()), Default::default()) }.ok()?;
+    Some((area.right, area.bottom))
+}
+
+#[cfg(not(windows))]
+fn screen_corner(window: &AppWindow) -> Option<(i32, i32)> {
+    let corner = window.window().with_winit_window(|window| {
+        let screen = window.primary_monitor().or_else(|| window.available_monitors().next())?;
+        let (at, size) = (screen.position(), screen.size());
+        // Leaves room for a panel.
+        Some((at.x + size.width as i32, at.y + size.height as i32 - 40))
+    });
+    corner.flatten()
 }
 
 enum Blocked {
@@ -257,6 +309,8 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
         tick: Timer::default(),
         copied_timer: Timer::default(),
         clipboard_timer: Timer::default(),
+        popup: None,
+        popup_timer: Timer::default(),
         _show_timer: show_timer,
     };
     APP.set(Some(app));
@@ -320,6 +374,21 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
             app.finish(window, result);
         })
     });
+    window.on_open_settings(|| {
+        with_app(|app, window| {
+            app.show_settings(window);
+            window.set_error("".into());
+            window.set_page(Page::Settings);
+        })
+    });
+    window.on_save_settings(|| {
+        with_app(|app, window| {
+            let settings = Settings { popup: window.get_popup_codes(), copy: window.get_copy_codes() };
+            let result = app.vault.as_mut().map_or(Ok(()), |vault| vault.set_settings(settings));
+            window.set_error(result.err().unwrap_or_default().into());
+            app.show_settings(window);
+        })
+    });
     window.on_refresh_mail(|| with_app(App::refresh_mail));
     window.on_dismiss_mail(|id| with_app(|app, window| app.dismiss_mail(window, id)));
     window.on_open_email(|| with_app(App::open_email));
@@ -364,7 +433,7 @@ impl App {
     /// The window was closed, and the app stays in the tray. This also turns the
     /// webcam off.
     fn closed(&mut self, window: &AppWindow) {
-        if matches!(window.get_page(), Page::Add | Page::Edit)
+        if matches!(window.get_page(), Page::Add | Page::Edit | Page::Settings)
             || (window.get_page() == Page::Email && !window.get_busy())
         {
             self.finish(window, Ok(()));
@@ -443,6 +512,7 @@ impl App {
         // Closes the connections.
         self.watches.clear();
         self.mail_codes.clear();
+        self.hide_popup();
         self.show_mail(window);
         self.copied = None;
         self.clear_import(window);
@@ -517,13 +587,23 @@ impl App {
         });
     }
 
+    /// Someone copied this code, so it goes away soon.
     fn copy(&mut self, window: &AppWindow, id: i32) {
+        if self.put_code(window, id)
+            && let Some(mail) = self.mail_codes.iter_mut().find(|mail| mail.id == id)
+        {
+            mail.until = mail.until.min(unix_time().as_secs() + CLIPBOARD_LIFETIME.as_secs());
+        }
+    }
+
+    /// Copies a code and clears it from the clipboard later. Returns whether it worked.
+    fn put_code(&mut self, window: &AppWindow, id: i32) -> bool {
         let account = self.vault.as_ref().and_then(|v| v.accounts().iter().find(|a| a.id == id));
         let mail = self.mail_codes.iter().find(|mail| mail.id == id);
         let Some(code) =
             account.map(|a| a.code(unix_time().as_secs())).or_else(|| mail.map(|mail| mail.found.code.clone()))
         else {
-            return;
+            return false;
         };
         if self.clipboard.is_none() {
             self.clipboard = Clipboard::new().ok();
@@ -532,13 +612,11 @@ impl App {
         if !copied {
             // A clipboard connection can go stale, so start afresh next time.
             self.clipboard = None;
-            return window.set_error("The code could not be copied. Try again.".into());
+            window.set_error("The code could not be copied. Try again.".into());
+            return false;
         }
         window.set_error("".into());
         self.copied = Some(id);
-        if let Some(mail) = self.mail_codes.iter_mut().find(|mail| mail.id == id) {
-            mail.until = mail.until.min(unix_time().as_secs() + CLIPBOARD_LIFETIME.as_secs());
-        }
         self.refresh_rows();
         self.show_mail(window);
         self.copied_timer.start(TimerMode::SingleShot, COPIED_LABEL, || {
@@ -557,6 +635,75 @@ impl App {
                 }
             })
         });
+        true
+    }
+
+    fn show_settings(&self, window: &AppWindow) {
+        let settings = self.vault.as_ref().map(|vault| vault.settings()).unwrap_or_default();
+        window.set_popup_codes(settings.popup);
+        window.set_copy_codes(settings.copy);
+    }
+
+    /// Does what the settings say about a code that has just arrived.
+    fn announce(&mut self, window: &AppWindow, id: i32) {
+        let settings = self.vault.as_ref().map(|vault| vault.settings()).unwrap_or_default();
+        let copied = settings.copy && self.put_code(window, id);
+        if settings.popup {
+            // Without a notification, the code still shows in the window and the tray.
+            let _ = self.show_popup(window, id, copied);
+        }
+    }
+
+    fn show_popup(&mut self, window: &AppWindow, id: i32, copied: bool) -> Result<(), slint::PlatformError> {
+        self.hide_popup();
+        let Some(mail) = self.mail_codes.iter().find(|mail| mail.id == id) else { return Ok(()) };
+        // A new one each time, because Windows only leaves the keyboard alone the first
+        // time that a window shows.
+        MAKING_POPUP.set(true);
+        let popup = CodePopup::new();
+        MAKING_POPUP.set(false);
+        let popup = popup?;
+        popup.set_service(mail.found.service.as_str().into());
+        popup.set_code(mail.found.code.as_str().into());
+        popup.set_copied(copied);
+        popup.on_dismiss(|| with_app(|app, _| app.hide_popup()));
+        popup.on_copy(move || {
+            with_app(|app, window| {
+                app.copy(window, id);
+                if let Some(popup) = &app.popup {
+                    popup.set_copied(app.copied == Some(id));
+                }
+                app.popup_timer.start(TimerMode::SingleShot, COPIED_LABEL, || with_app(|app, _| app.hide_popup()));
+            })
+        });
+        if let Some((right, bottom)) = screen_corner(window) {
+            let scale = window.window().scale_factor();
+            let edge = |edge: i32, size: f32| edge - ((size + 16.0) * scale) as i32;
+            popup.window().set_position(slint::PhysicalPosition::new(edge(right, 320.0), edge(bottom, 108.0)));
+        }
+        popup.show()?;
+        self.popup = Some(popup);
+        self.popup_timer.start(TimerMode::SingleShot, POPUP, || with_app(|app, _| app.popup_ends()));
+        Ok(())
+    }
+
+    /// Stays for as long as the mouse is over it.
+    fn popup_ends(&mut self) {
+        if self.popup.as_ref().is_some_and(|popup| popup.get_hovered()) {
+            let wait = Duration::from_secs(2);
+            self.popup_timer.start(TimerMode::SingleShot, wait, || with_app(|app, _| app.popup_ends()));
+        } else {
+            self.hide_popup();
+        }
+    }
+
+    fn hide_popup(&mut self) {
+        self.popup_timer.stop();
+        if let Some(popup) = self.popup.take() {
+            let _ = popup.hide();
+            // This can run inside a click on it, so it is dropped a moment later.
+            Timer::single_shot(Duration::ZERO, move || drop(popup));
+        }
     }
 
     fn open_email(&mut self, window: &AppWindow) {
@@ -605,7 +752,14 @@ impl App {
                 let _ =
                     slint::invoke_from_event_loop(move || with_app(|app, window| app.mail_event(window, id, event)));
             });
-            self.watches.push(Watch { id, status: Status::Connecting, checking: false, no_code: None, running });
+            self.watches.push(Watch {
+                id,
+                status: Status::Connecting,
+                ready: false,
+                checking: false,
+                no_code: None,
+                running,
+            });
         }
         self.show_mail(window);
     }
@@ -614,7 +768,10 @@ impl App {
         // A watch that has just been stopped can still have sent something.
         let Some(watch) = self.watches.iter_mut().find(|watch| watch.id == id) else { return };
         match event {
-            email::Event::Checked => watch.checking = false,
+            email::Event::Checked => {
+                watch.checking = false;
+                watch.ready = true;
+            }
             email::Event::NoCode(arrived, subject) => {
                 if watch.no_code.as_ref().is_none_or(|(latest, _)| arrived >= *latest) {
                     watch.no_code = Some((arrived, subject));
@@ -637,10 +794,14 @@ impl App {
                 if shown || done.into_iter().any(|done| done == (id, found.message)) {
                     return;
                 }
+                let news = watch.ready && found.arrived + NEWS > unix_time().as_secs();
                 self.last_mail_id -= 1;
                 let until = found.arrived + email::LIFETIME.as_secs();
                 self.mail_codes.push(MailCode { id: self.last_mail_id, mailbox: id, found, until });
                 self.mail_codes.sort_by_key(|mail| std::cmp::Reverse((mail.found.arrived, -mail.id)));
+                if news {
+                    self.announce(window, self.last_mail_id);
+                }
             }
         }
         self.show_mail(window);

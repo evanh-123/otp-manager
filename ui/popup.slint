@@ -1,0 +1,62 @@
+import { Theme } from "theme.slint";
+import { Button, IconButton } from "widgets.slint";
+
+// Shows in the corner of the screen when a code arrives by email.
+export component CodePopup inherits Window {
+    title: "New code";
+    icon: @image-url("icons/app.svg");
+    background: Theme.surface;
+    no-frame: true;
+    always-on-top: true;
+    width: 320px;
+    height: 108px;
+    default-font-size: 14px;
+
+    in property <string> service;
+    in property <string> code;
+    in property <bool> copied;
+    out property <bool> hovered: touch.has-hover || button.hovered || close.hovered;
+    callback copy;
+    callback dismiss;
+
+    touch := TouchArea { }
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.accent;
+    }
+    Text {
+        x: 16px;
+        y: 14px;
+        width: parent.width - 60px;
+        text: "Code from " + root.service;
+        font-size: 13px;
+        color: Theme.muted;
+        overflow: elide;
+    }
+    close := IconButton {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        size: 30px;
+        icon: @image-url("icons/close.svg");
+        label: "Close";
+        clicked => { root.dismiss(); }
+    }
+    Text {
+        x: 16px;
+        y: 46px;
+        width: button.x - 24px;
+        height: 42px;
+        text: root.code;
+        font-size: 28px;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    button := Button {
+        x: parent.width - self.width - 16px;
+        y: 46px;
+        width: 88px;
+        text: root.copied ? "Copied" : "Copy";
+        clicked => { root.copy(); }
+    }
+}

@@ -65,6 +65,10 @@ stays marked as unread. A small neural network finds the
 code. It is part of the app and runs on the processor, so no email leaves the PC. It can
 miss a code or pick a wrong number. `training/` has how it was made and tested.
 
+The settings (the button with the sliders) can show a notification when a code arrives, and
+copy it right away. Both start switched off. On Linux, the notification can take the
+keyboard for a moment, depending on the desktop.
+
 ## Clock
 
 Codes depend on the clock, so keep automatic time on.

@@ -49,6 +49,8 @@ pub struct Code {
     pub sender: String,
     /// Unix time.
     pub arrived: u64,
+    /// Whether Gmail put it under Promotions.
+    pub promotion: bool,
 }
 
 pub enum Event {
@@ -216,6 +218,7 @@ impl Watcher {
                 *slot = connection.try_clone().ok();
             }
         })?;
+        let gmail = session.is_gmail()?;
         let opened = session.open()?;
         let recent = session.newest(opened.messages, 20)?;
         let mut last = recent.iter().map(|arrival| arrival.uid).max().unwrap_or(0);
@@ -227,7 +230,10 @@ impl Watcher {
             for arrival in new.iter().filter(|arrival| is_recent(arrival.arrived)) {
                 if let Some(message) = session.message(arrival.uid)? {
                     handle(match read(&message, (opened.validity, arrival.uid), arrival.arrived) {
-                        Some(code) => Event::Code(code),
+                        Some(code) => {
+                            let promotion = gmail && session.is_promotion(arrival.uid)?;
+                            Event::Code(Code { promotion, ..code })
+                        }
                         None => Event::NoCode(arrival.arrived.max(0) as u64, subject(&message)),
                     });
                 }
@@ -290,7 +296,14 @@ fn read(message: &[u8], id: (u32, u32), arrived: i64) -> Option<Code> {
     let domain = sender.rsplit('@').next().unwrap_or_default();
     let service = from.and_then(|from| from.name()).map(str::trim).filter(|name| !name.is_empty()).unwrap_or(domain);
     let service = if service.is_empty() { "Unknown sender" } else { service };
-    Some(Code { message: id, code, service: line(service), sender: line(&sender), arrived: arrived.max(0) as u64 })
+    Some(Code {
+        message: id,
+        code,
+        service: line(service),
+        sender: line(&sender),
+        arrived: arrived.max(0) as u64,
+        promotion: false,
+    })
 }
 
 #[cfg(test)]

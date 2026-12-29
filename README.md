@@ -1,5 +1,9 @@
 # OTP Manager
 
+> **Not independently reviewed.** Nobody outside this project has checked its security.
+> Most of the code was written with Claude. Keep your recovery codes, and do not make
+> this the only place that has your accounts.
+
 A light desktop app for RFC 6238 time based codes. Written in Rust with Slint,
 drawn by the CPU, with no browser engine. It only goes online to read email for
 codes, and only if you connect a mailbox.
@@ -60,7 +64,8 @@ While the app is unlocked, including in the tray, it waits for new email and loo
 a one time code in it. It checks every 5 seconds, and the refresh button, F5 or Ctrl+R
 checks right away. Codes show for 15 minutes, or until
 30 seconds after you copy one. The X removes one right away. Only the inbox is read, so codes in
-spam or moved by a filter are missed. Nothing in the mailbox is changed, and email
+spam or moved by a filter are missed. Codes in emails that Gmail puts under Promotions
+are skipped, which the settings can turn off. Nothing in the mailbox is changed, and email
 stays marked as unread. A small neural network finds the
 code. It is part of the app and runs on the processor, so no email leaves the PC. It can
 miss a code or pick a wrong number. `training/` has how it was made and tested.
@@ -102,9 +107,11 @@ The key comes from the master password through Argon2id (64 MiB, 3 passes), and
 the file is encrypted with XChaCha20-Poly1305. There is no password recovery.
 This protects the file, not a computer that already runs malware: while the app
 is unlocked the secrets are in memory, an app password can open the whole mailbox, and text typed into the window is not
-wiped from memory. The code has had no outside security review.
+wiped from memory.
 
 ## Licences
+
+The code of this app is under the MIT license, in `LICENSE`.
 
 Slint is used under its royalty free licence, which asks for the badge on the
 About screen (open it from the unlock screen). The digits are a subset of

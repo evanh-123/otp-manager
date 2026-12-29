@@ -37,12 +37,14 @@ pub struct Contents {
     pub settings: Settings,
 }
 
-/// What to do when a code arrives by email.
+/// What to do when a code arrives by email. `false` is always what new vaults start with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub popup: bool,
     pub copy: bool,
+    /// Whether to show codes that Gmail put under Promotions too.
+    pub promotions: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -256,6 +258,20 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::rename(&temporary, path)
 }
 
+/// Whether to warn about a new master password. This only catches the obvious ones: short,
+/// a few characters over and over, only digits, or built on a word that everybody tries.
+pub fn is_weak(password: &str) -> bool {
+    const COMMON: [&str; 8] = ["password", "passwort", "qwerty", "letmein", "iloveyou", "abc123", "12345", "admin"];
+    let lower = password.to_lowercase();
+    let length = password.chars().count();
+    let different = lower.chars().collect::<std::collections::HashSet<_>>().len();
+    length > 0
+        && (length < 8
+            || different < 5
+            || length < 14 && password.chars().all(|c| c.is_ascii_digit())
+            || length < 14 && COMMON.iter().any(|word| lower.contains(word)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,8 +327,11 @@ mod tests {
         vault.add_mail_done(vec![done(20)], 15).unwrap();
         assert!(Vault::open(&path, "correct horse").unwrap().mail_done() == [done(20)]);
         assert_eq!(vault.settings(), Settings::default());
-        vault.set_settings(Settings { popup: true, copy: false }).unwrap();
-        assert_eq!(Vault::open(&path, "correct horse").unwrap().settings(), Settings { popup: true, copy: false });
+        vault.set_settings(Settings { popup: true, ..Settings::default() }).unwrap();
+        assert_eq!(
+            Vault::open(&path, "correct horse").unwrap().settings(),
+            Settings { popup: true, ..Settings::default() }
+        );
         vault.remove_mailbox(reopened.mailboxes()[0].id).unwrap();
         assert!(vault.mailboxes().is_empty());
         let old: Contents = serde_json::from_str(r#"{"accounts":[]}"#).unwrap();
@@ -343,6 +362,16 @@ mod tests {
         for bad in [&greedy[..], &good[..30], b""] {
             fs::write(&path, bad).unwrap();
             assert!(matches!(Vault::open(&path, "correct horse"), Err(OpenError::Other(_))));
+        }
+    }
+
+    #[test]
+    fn warns_about_weak_passwords() {
+        for weak in ["a", "demo", "aaaaaaaaaaaa", "28122026", "Password2026", "qwerty99"] {
+            assert!(is_weak(weak), "{weak}");
+        }
+        for fine in ["", "maple-otter-77", "tR4!vb9q", "my password is a long sentence"] {
+            assert!(!is_weak(fine), "{fine}");
         }
     }
 }

@@ -7,6 +7,11 @@ use super::model::{self, Features, Place};
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// The score from which a number counts as a code. A false alarm can replace what someone
+/// copied, so this asks for more than just "likely".
+const SURE: f32 = 2.0;
+/// Added for wording as plain as "your code is 49205", which should work in any email.
+const CLEAR: f32 = 4.0;
 /// A number this far down an email is hardly the code.
 const MOST: usize = 300;
 /// Fewer points than this, and there is no code in the email.
@@ -97,8 +102,12 @@ pub fn find(subject: &str, text: &str) -> Option<String> {
     if let Some(code) = only_number(&subject, &text) {
         return Some(code);
     }
-    let candidates = candidates(&subject, &text).into_iter().map(|found| (model::score(&found.features), found.code));
-    candidates.filter(|(score, _)| *score > 0.0).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, code)| code)
+    let meeting = MEETING.is_match(&subject) || MEETING.is_match(&text);
+    let candidates = candidates(&subject, &text).into_iter().map(|found| {
+        let clear = if found.points >= ENOUGH && !meeting { CLEAR } else { 0.0 };
+        (model::score(&found.features) + clear, found.code)
+    });
+    candidates.filter(|(score, _)| *score > SURE).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, code)| code)
 }
 
 /// The same by points only, to compare with.

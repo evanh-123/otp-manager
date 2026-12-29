@@ -24,7 +24,6 @@ use zeroize::Zeroizing;
 
 slint::include_modules!();
 
-const MIN_PASSWORD: usize = 4;
 const COPIED_LABEL: Duration = Duration::from_millis(1500);
 const CLIPBOARD_LIFETIME: Duration = Duration::from_secs(30);
 
@@ -330,7 +329,10 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
         let _ = slint::quit_event_loop();
     });
 
-    window.on_submit_password(|first, second| with_app(|app, window| app.submit_password(window, &first, &second)));
+    window.on_submit_password(|first, second, agreed| {
+        with_app(|app, window| app.submit_password(window, &first, &second, agreed))
+    });
+    window.on_weak_password(|password| vault::is_weak(&password));
     window.on_lock(|| with_app(App::lock));
     window.on_search(|| with_app(App::show_rows));
     window.on_copy(|id| with_app(|app, window| app.copy(window, id)));
@@ -383,10 +385,22 @@ fn start(window: &AppWindow, tray: &Tray, path: PathBuf) {
     });
     window.on_save_settings(|| {
         with_app(|app, window| {
-            let settings = Settings { popup: window.get_popup_codes(), copy: window.get_copy_codes() };
+            let settings = Settings {
+                popup: window.get_popup_codes(),
+                copy: window.get_copy_codes(),
+                promotions: !window.get_skip_promotions(),
+            };
+            let before = app.vault.as_ref().map(|vault| vault.settings()).unwrap_or_default();
             let result = app.vault.as_mut().map_or(Ok(()), |vault| vault.set_settings(settings));
             window.set_error(result.err().unwrap_or_default().into());
             app.show_settings(window);
+            if settings.promotions && !before.promotions {
+                // Looks again for the ones that were skipped.
+                app.refresh_mail(window);
+            } else if before.promotions && !settings.promotions {
+                app.mail_codes.retain(|mail| !mail.found.promotion);
+                app.show_mail(window);
+            }
         })
     });
     window.on_refresh_mail(|| with_app(App::refresh_mail));
@@ -464,14 +478,14 @@ impl App {
 
     /// The password hash takes a noticeable moment by design, so it runs on its
     /// own thread and the window stays responsive.
-    fn submit_password(&mut self, window: &AppWindow, first: &str, second: &str) {
+    fn submit_password(&mut self, window: &AppWindow, first: &str, second: &str, agreed: bool) {
         let creating = window.get_page() == Page::Create;
         let problem = match () {
-            _ if creating && first.chars().count() < MIN_PASSWORD => {
-                Some(format!("Use at least {MIN_PASSWORD} characters."))
+            _ if first.is_empty() => Some("Type your master password."),
+            _ if creating && first != second => Some("The two passwords are not the same."),
+            _ if creating && !agreed && vault::is_weak(first) => {
+                Some("Choose a stronger password, or tick the box to use this one.")
             }
-            _ if creating && first != second => Some("The two passwords are not the same.".into()),
-            _ if first.is_empty() => Some("Type your master password.".into()),
             _ => None,
         };
         if let Some(problem) = problem {
@@ -642,6 +656,7 @@ impl App {
         let settings = self.vault.as_ref().map(|vault| vault.settings()).unwrap_or_default();
         window.set_popup_codes(settings.popup);
         window.set_copy_codes(settings.copy);
+        window.set_skip_promotions(!settings.promotions);
     }
 
     /// Does what the settings say about a code that has just arrived.
@@ -787,6 +802,10 @@ impl App {
                 watch.status = Status::Refused;
             }
             email::Event::Code(found) => {
+                let settings = self.vault.as_ref().map(|vault| vault.settings()).unwrap_or_default();
+                if found.promotion && !settings.promotions {
+                    return;
+                }
                 let shown =
                     self.mail_codes.iter().any(|mail| mail.mailbox == id && mail.found.message == found.message);
                 let saved = self.vault.iter().flat_map(|vault| vault.mail_done());

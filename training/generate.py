@@ -1,11 +1,13 @@
-"""Makes up emails for training: python3 generate.py COUNT SEED > emails.jsonl
+"""Makes up emails for training: python3 generate.py COUNT SEED PROSE > emails.jsonl
 
+PROSE is a file from real_text.py, for longer texts with other numbers in them.
 Every email is put together from pieces, so names, numbers and layouts are all made up.
 [a|b] in a piece picks one, and {name} fills in a value.
 """
 import json, random, re, sys
 
 R = random.Random(int(sys.argv[2]))
+PROSE = [json.loads(line) for line in open(sys.argv[3])]
 pick = R.choice
 
 NAMES = "Sam Alex Kim Jo Priya Chen Maria Omar Lena Tom Ana Yuki Ben Fatima Leo Nina Ivan Zoe".split()
@@ -214,6 +216,22 @@ TECH = "HTML5 ES2022 MP3 MP4 WIFI6 USB3 IPV6 UTF8 SHA256 AES256 KB5031 H264 COVI
 THINGS = """population score meter serial distance calories views downloads visitors votes model part item size weight altitude row page chapter episode lap bus train bay locker plot unit block floor batch lot policy licence membership subscription contract application enrolment student employee vendor asset device sensor job shift route truck plate engine barcode catalogue recipe photo song level rank budget salary rent deposit fee fine balance limit speed pressure voltage port version""".split()
 CODES = "order product error area zip postal tracking store dress discount referral status country tax source colour vendor department branch sort swift course exit".split()
 
+NEWS = lines(r"""[How to|Why you should|When to|How I] [actually |finally |really |][start|grow|sell|plan|fix|build|leave] [your|a|my] [business|garden|shop|podcast|career|home|channel] in {year}[.|?|!| (full guide)| (beginner checklist)]
+[And |]{year} is [just|only] {small} [days|weeks|months] away.
+[Happy|Good] [Monday|Friday|morning|New Year][,| to] [friends|everyone|{name}|good people of this list][!|.]
+[Loads of|Most|So many] [people|beginners|readers] [ask|are looking|think you need] [me about this|to finally start|{money} to start].
+[In|By|Since|Back in|Until] {year}[,|] [we were two people in a garage|I had no idea what I was doing|we've helped {n4} families|everything changed|prices went up|I sold {n4} of them].
+{small}[-|.|)] [Account|Tools|Supplies|Budget|Research|Shipping]: [this costs {money} a month|you only need tape, labels and boxes|it takes a few days to get verified|get this open first|it shows charts for every product].
+[Get started|Sign up|Join|Start selling|Click here|Watch the full course] [today|right away|for free|now] and [save hours|get {small} weeks free|see what happens].
+[Our|The] {year} [collection|season|planner|edition|report|conference|calendar|price list] is [here|out|open|nearly full].
+[More than|Around|Over|Nearly|Last week] {n5} [people|readers|members|listeners|creators|families] [use|read|joined|watched|voted for] [this|it|us|the show].
+[The|A] [house|race|law|album|car|film|bridge|company] [from|of|built in|founded in] {year} [still holds up|changed everything|is back|is worth a look].
+You [get|got|received|are receiving] this [email|letter|] because you [bought something from us|signed up|have an account|got a product from {name}]. Unsubscribe
+We raised {n5} [last year|in {year}|so far]. Thank you.
+[Your account|Nothing] [is ready|changes for you|needs to be done]. [No password needed.|Log in as usual.|Verified sellers get more.]
+{street}, {city}[-{n4}|][, USA|]
+Copyright {year} {site}""")
+
 ONLY_LINE = ("[Here is|Here's|This is] [the code|it|what you need][:|.]\n[Copy|Use|Enter|Paste] [this|it|the number|the digits] [below|in your browser|on the sign-in page|where you were asked][:|.]\n[Number|Digits|Verification|Sign-in|Login][:|]\n").split("\n")
 
 def make_code():
@@ -260,7 +278,7 @@ def signing_in(site):
     else:
         main = shown
         if R.random() < .5 and opening: main = pick(opening) + "\n\n" + shown
-    if R.random() < .38 and "\n" not in shown:
+    if R.random() < .5 and "\n" not in shown:
         if opening:
             main = pick(FREE).replace("@", shown)
             if R.random() < .5: opening = WHY
@@ -271,15 +289,50 @@ def signing_in(site):
     parts = ([] if short else some(opening, 3)) + [main] + ([] if short else some(tail, 4)) + ([] if short or closing is tail else some(closing, 3))
     if R.random() < .2: R.shuffle(parts)
     if R.random() < .12: parts.insert(R.randint(0, len(parts)), f"[Your |The |]{pick(THINGS)} [is|number|no.|ID|:|] [{{n}}|{{n4}}|{{n5}}].")
+    # Some services put the code in the middle of a long and friendly letter.
+    if R.random() < .4:
+        for _ in range(R.randint(1, 4)): parts.insert(R.randint(0, len(parts)), paragraph(site))
+        if R.random() < .3: subject = pick(["Welcome to the {site} family", "Hello from {site}", "Your {site} account", "A quick check", "You're in", "One more thing, {name}", "Welcome", "Getting started with {site}", "{site} newsletter", pick(NEWS)])
     space = pick(["\n", "\n\n", "\n\n", " "])
     text = fill(space.join(parts), extra, site).replace("\x01", "[").replace("\x02", "]")
-    subject = fill(subject, extra, site)
+    subject = fill(subject, extra, site)[:90]
     if main == shown and len(text) < 40 and not re.search("[a-zA-Z]{4}", subject): subject = "Your code"
     if R.random() < .04: text = text.upper()
     if R.random() < .06: text = text.lower() if code.isdigit() else text
     return subject, text, code
 
+LETTER = lines(r"""We're so [happy|glad] you're here.
+Our [team|bakers|drivers|editors|support people] [look at|answer|read|check] every [order|message|sign-in|question] [by hand|within {small} hours|from a new place].
+[Yesterday|Last week|This year] [around|about|over|more than] {n4} people [did the same|joined us|had to do this too|asked for this].
+Most people [like Thursdays|start with the calendar|pick the small box|never look back].
+[After that|Then|Next] you can [pick a delivery day|invite your friends|choose a plan|look around|set up your profile].
+[Orders|Deliveries|Plans] over {small} [ship free|are cheaper] until [the end of January {year}|{date}].
+You can [leave|stop|change this] at any time.
+[Regards|See you soon|Until next time], {site}, [founded|since] {year}, {street}
+While you're here: {site} {year} is out, with {n4} [templates|recipes|songs|maps].
+[Im|Seit|Bis] {year} [haben|sind|machen] [schon |über |]{n4} [Mitglieder|Menschen|Kunden] [mit|dabei|uns abonniert]. [Danke!|Melden Sie sich früh an.|Die Beiträge finden Sie im Portal.]
+[Rückblick|Ausblick|Programm|Kurse] {year}. [Liebe Leser|Liebes Mitglied|Hallo zusammen], {year} war ein gutes Jahr.
+[Depuis|En|L'année] {year}[,|] [nous avons aidé {n4} familles|{n4} nouveaux titres|tout a changé|commence fort]. [Bonjour à tous.|À bientôt !|Merci.]
+[Desde|En|Cerramos] {year}[,|] [ya somos {n4} socios|abrimos una tienda nueva|suben los precios]. [Hola a todos.|Gracias.|Nos vemos pronto.]
+[Dal|Nel|Sinds|W roku|В] {year}[,|] {n4} [iscritti|clienti|leden|osób|человек]. [Grazie!|Bedankt!|Dziękujemy!|Спасибо!]""")
+
+def paragraph(site):
+    """Part of a longer text, which can have years, sums and other numbers."""
+    if R.random() < .75: return " ".join(R.sample(NEWS + LETTER, R.randint(1, 3)))
+    pieces = pick(PROSE)["text"].split("\n\n")
+    at = R.randrange(len(pieces))
+    return re.sub(r"[\[\]{}]", "", "\n\n".join(pieces[at:at + R.randint(1, 3)])[:900])
+
 def something_else(site):
+    kind = R.random()
+    if kind < .22:
+        email = pick(PROSE)
+        return email["subject"], email["text"], ""
+    if kind < .42:
+        parts = R.sample(pick([NEWS, NEWS + LETTER, LETTER]), R.randint(2, 9))
+        if R.random() < .3: parts.insert(R.randint(0, len(parts)), paragraph(site))
+        subject = pick([parts[0], pick(NEWS), pick(LETTER), "Newsletter", "This week at {site}"])
+        return fill(subject, {}, site)[:90], fill(pick(["\n", "\n\n", " "]).join(parts), {}, site), ""
     subject, text = pick(NONE).split("|||")
     if R.random() < .1:
         # The words of a login email, but about a number that is no code.
@@ -298,5 +351,5 @@ def something_else(site):
     return fill(subject, {}, site), text, ""
 
 for _ in range(int(sys.argv[1])):
-    subject, text, code = (signing_in if R.random() < .55 else something_else)(service())
+    subject, text, code = (signing_in if R.random() < .5 else something_else)(service())
     print(json.dumps({"subject": subject, "text": text, "code": code}, ensure_ascii=False))
